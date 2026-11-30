@@ -130,5 +130,10 @@ fn main() -> Result<(), String> {
         exchange.molar_kj_mol
     );
     drop(store);
-    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+    if std::env::var_os("REACTQM_KEEP_PROBE_WORKSPACE").is_some() {
+        println!("Workspace: {}", root.display());
+    } else {
+        std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }

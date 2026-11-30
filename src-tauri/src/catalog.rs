@@ -857,6 +857,42 @@ impl Catalog {
         self.restore_with_field_digest(id)
             .map(|(project, _)| project)
     }
+    pub fn restore_checked(&self, id: &str) -> Result<Project, String> {
+        let (project, checksum) = self.restore_with_field_digest(id)?;
+        let directory = self.directory(id)?;
+        let coordinates: Vec<_> = project
+            .document
+            .as_ref()
+            .ok_or("artifact_invalid")?
+            .atoms
+            .iter()
+            .map(|atom| atom.position_angstrom)
+            .collect();
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "directory": directory, "coordinates": coordinates,
+        }))
+        .map_err(storage)?;
+        let response = crate::valence::worker_response(
+            &crate::jobs::WorkerConfig::development(),
+            &std::sync::atomic::AtomicBool::new(false),
+            Duration::from_secs(30),
+            "validate-hdf5",
+            payload,
+        )
+        .map_err(|_| "artifact_validation_unavailable")?;
+        let response: serde_json::Value =
+            serde_json::from_slice(&response).map_err(|_| "artifact_validation_unavailable")?;
+        let valid = response
+            .get("valid")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or("artifact_validation_unavailable")?;
+        if !valid || digest(&directory.join("result.h5"))?.1 != checksum {
+            self.update(id, "corrupt", Some("artifact_invalid"), None, None)?;
+            return Err("artifact_invalid".into());
+        }
+        Ok(project)
+    }
+
     fn restore_with_field_digest(&self, id: &str) -> Result<(Project, String), String> {
         let (request, status, receipt) = self.row(id)?;
         if status != "succeeded" {

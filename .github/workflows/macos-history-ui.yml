@@ -1,0 +1,76 @@
+name: macOS history UI regression
+
+on:
+  schedule:
+    # Monday 07:23 JST.
+    - cron: '23 22 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-history-ui
+  cancel-in-progress: false
+
+jobs:
+  history-ui:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, macOS, ARM64, reactqm-gui]
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACE_MODEL_DIR: ${{ vars.REACTQM_MACE_MODEL_DIR }}
+    steps:
+      - name: Prepare diagnostics
+        run: |
+          artifact_dir="$RUNNER_TEMP/reactqm-history-ui-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$artifact_dir"
+          printf 'REACTQM_UI_ARTIFACT_DIR=%s\n' "$artifact_dir" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check runner and locked models
+        run: |
+          {
+            xcodebuild -version
+            rustc --version
+            node --version
+            uv --version
+            test "$(stat -f %Su /dev/console)" = "$(id -un)"
+            : "${MACE_MODEL_DIR:?Set the REACTQM_MACE_MODEL_DIR repository variable}"
+            case "$MACE_MODEL_DIR" in
+              /*) ;;
+              *) echo "REACTQM_MACE_MODEL_DIR must be an absolute path"; exit 1 ;;
+            esac
+            cd "$MACE_MODEL_DIR"
+            shasum -a 256 -c <<'CHECKSUMS'
+          165cce4cfec5a34b9c64d4ebf95de15d71106bb584b7291c8470f0749977c46f  MACE-OFF23_small.model
+          4842c52ad210d6e1f84d6cf1ffa70fae25a7e0d755ed55cf223f43913f587db7  MACE-OFF23_medium.model
+          CHECKSUMS
+          } 2>&1 | tee "$REACTQM_UI_ARTIFACT_DIR/preflight.log"
+      - name: Install locked dependencies
+        run: |
+          {
+            npm ci
+            uv sync --project worker --locked --extra transition --extra screening
+          } 2>&1 | tee "$REACTQM_UI_ARTIFACT_DIR/dependencies.log"
+      - name: Run both UI sweeps
+        timeout-minutes: 75
+        run: |
+          export REACTQM_MACE_MODEL="$MACE_MODEL_DIR/MACE-OFF23_small.model"
+          export REACTQM_MACE_MEDIUM_MODEL="$MACE_MODEL_DIR/MACE-OFF23_medium.model"
+          uv run --project worker --locked --extra transition --extra screening \
+            --with mace-torch==0.3.14 --with torch==2.9.1 \
+            python -c 'import os, sys; os.environ["REACTQM_MACE_PYTHON"] = sys.executable; os.execv(sys.executable, [sys.executable, "worker/validation/history_restore_ui.py", "all", "--repeat", "2"])' \
+            2>&1 | tee "$REACTQM_UI_ARTIFACT_DIR/regression.log"
+      - name: Upload failure diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-history-ui-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.REACTQM_UI_ARTIFACT_DIR }}
+          if-no-files-found: warn
+          retention-days: 14

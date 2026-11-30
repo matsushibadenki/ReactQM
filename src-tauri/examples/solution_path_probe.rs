@@ -109,10 +109,16 @@ fn main() -> Result<(), String> {
         "Water barriers {barriers:?}, IRC frames {:?}",
         report.lengths
     );
-    std::fs::write(directory.join("trajectory.bin"), b"damaged").map_err(|e| e.to_string())?;
-    assert_eq!(
-        store.restore(&request.job_id).unwrap_err(),
-        "artifact_invalid"
-    );
-    std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+    if std::env::var_os("REACTQM_KEEP_PROBE_WORKSPACE").is_some() {
+        println!("Workspace: {}", root.display());
+    } else {
+        std::fs::write(directory.join("trajectory.bin"), b"damaged")
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            store.restore(&request.job_id).unwrap_err(),
+            "artifact_invalid"
+        );
+        std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }

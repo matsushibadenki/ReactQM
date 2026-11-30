@@ -15,6 +15,14 @@ class RemoteJobMissing(ValueError):
     pass
 
 
+class RemoteArtifactsArchived(ValueError):
+    pass
+
+
+class RemoteArtifactInvalid(ValueError):
+    pass
+
+
 def request(port, method, path, body=None, limit=MAX_REQUEST):
     token = os.environ.get("REACTQM_REMOTE_TOKEN")
     if not token:
@@ -27,6 +35,8 @@ def request(port, method, path, body=None, limit=MAX_REQUEST):
         response = connection.getresponse()
         if method == "DELETE" and response.status == 404:
             raise RemoteJobMissing("Remote Worker has no record of this job ID")
+        if method == "GET" and response.status == 409 and path.rsplit("/", 1)[-1] in ARTIFACTS:
+            raise RemoteArtifactInvalid("Remote artifact is unreadable or failed its checksum verification")
         if response.status not in (200, 201):
             raise ValueError(f"Remote Worker returned HTTP {response.status}")
         data = response.read(limit + 1)
@@ -68,25 +78,33 @@ def run(input_path, output_dir, port, on_phase=None):
         last_phase = phase
 
     deadline = time.monotonic() + 300
+    def retry_request(method, path, body=None, limit=MAX_REQUEST, *, phase=None):
+        while time.monotonic() < deadline:
+            try:
+                data = request(port, method, path, body, limit)
+            except (OSError, HTTPException):
+                publish(4)  # Reconnecting.
+                time.sleep(1)
+                continue
+            if phase is not None:
+                publish(phase)
+            return data
+        raise TimeoutError("Remote connection timed out; rerun with the same input to retrieve this job")
+
     submitted = False
     while time.monotonic() < deadline:
-        try:
-            if submitted:
-                state = json.loads(request(port, "GET", route))
-            else:
-                state = json.loads(request(port, "POST", "/v1/jobs", payload))
-                submitted = True
-        except (OSError, HTTPException):
-            publish(4)  # Reconnecting.
-            time.sleep(1)
-            continue
+        if submitted:
+            state = json.loads(retry_request("GET", route))
+        else:
+            state = json.loads(retry_request("POST", "/v1/jobs", payload))
+            submitted = True
         if state["schema_version"] != 1 or state["job_id"] != identifier:
             raise ValueError("Remote job identity mismatch")
         if state["status"] == "succeeded":
             publish(3)  # Retrieving artifacts.
             break
         if state["status"] == "archived":
-            raise ValueError("Remote artifacts have been archived; use the archive store to retrieve them")
+            raise RemoteArtifactsArchived("Remote artifacts are archived. Restore them to the original store before retrying.")
         if state["status"] == "cancelled":
             raise ValueError("Remote job was cancelled")
         if state["status"] not in ("queued", "running", "cancelling"):
@@ -110,9 +128,9 @@ def run(input_path, output_dir, port, on_phase=None):
             limit = MAX_ARTIFACT if name == "result.h5" else MAX_REQUEST
             if type(size) is not int or not 1 <= size <= limit:
                 raise ValueError("Invalid remote artifact size")
-            data = request(port, "GET", f"{route}/{name}", limit=size)
+            data = retry_request("GET", f"{route}/{name}", limit=size, phase=3)
             if len(data) != size or hashlib.sha256(data).hexdigest() != expected["sha256"]:
-                raise ValueError("Remote artifact checksum mismatch")
+                raise RemoteArtifactInvalid("Remote artifact checksum mismatch")
             (temporary / name).write_bytes(data)
         if json.loads((temporary / "input.json").read_bytes()) != original:
             raise ValueError("Remote input does not match the submitted request")

@@ -78,7 +78,6 @@ function App() {
   const [dismissedJobError, setDismissedJobError] = useState<string | null>(null);
   const [notice, setNotice] = useState<'saved' | 'loaded' | 'imported' | null>(null);
   const [pending, setPending] = useState(false);
-  const [executionTarget, setExecutionTarget] = useState<'local' | 'remote'>('local');
   const [draft, setDraft] = useState('');
   const [format, setFormat] = useState<InputFormat>('smiles');
   const [seed, setSeed] = useState('42');
@@ -227,10 +226,14 @@ function App() {
           <Info text={t.saveHelp} />
         </div>
         <button type="button" disabled={locked || snapshot.atomCount < 2 || snapshot.settings?.method === 'GFN2-xTB'} onClick={() => void command('start_optimization')} title={snapshot.settings?.method === 'GFN2-xTB' ? t.screeningHelp : t.optimizationHelp}>{t.enqueueOptimization}</button>
-        <select aria-label={t.executionTarget} value={executionTarget} onChange={event => setExecutionTarget(event.target.value === 'remote' ? 'remote' : 'local')}>
-          <option value="local">{t.localWorker}</option><option value="remote">{t.remoteWorker}</option>
-        </select>
-        <button className="primary enqueue-button" disabled={locked || !snapshot.atomCount} onClick={() => void command('start_calculation', { remotePort: executionTarget === 'remote' ? 18765 : null })}><Icon name="play" />{t.enqueue}</button>
+        <div className="toolbar-group enqueue-button" role="group" aria-label={t.executionTarget}>
+          <button disabled={locked || !snapshot.atomCount} onClick={() => void command('start_calculation', { remotePort: null })}>
+            <Icon name="play" />{t.enqueue} · {t.localWorker}
+          </button>
+          <button className="primary" disabled={locked || !snapshot.atomCount} onClick={() => void command('start_calculation', { remotePort: 18765 })}>
+            <Icon name="play" />{t.enqueue} · {t.remoteWorker}
+          </button>
+        </div>
         <LayoutTools state={layout} locale={snapshot.locale} />
       </nav> : null}
       {!windowPanel ? <QueueToolbar locale={snapshot.locale} state={queue} job={snapshot.job} disabled={locked} onAction={command} /> : null}

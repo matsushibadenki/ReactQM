@@ -69,7 +69,7 @@ def main() -> None:
     from . import remote_cli
 
     parser = argparse.ArgumentParser(description="ReactQM worker diagnostics")
-    parser.add_argument("command", choices=["doctor", "smoke", "calculate", "valence", "structure", "optimize", "field", "dynamics", "solution", "solution-path", "stoichiometry", "mace", "mace-scope", "mace-reference-batch", "research", "research-mcp", "research-point", *remote_cli.COMMANDS])
+    parser.add_argument("command", choices=["doctor", "smoke", "calculate", "valence", "structure", "optimize", "field", "dynamics", "solution", "solution-path", "stoichiometry", "mace", "mace-scope", "mace-reference-batch", "research", "research-mcp", "research-point", "workspace-backup", "validate-hdf5", *remote_cli.COMMANDS])
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--input", type=Path)
     parser.add_argument("--fmax", type=float, default=0.05)
@@ -89,6 +89,20 @@ def main() -> None:
     parser.add_argument("--wait", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--phase-stream", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.command == "validate-hdf5":
+        from .hdf5_validation import serve
+        serve()
+        return
+    if args.command == "workspace-backup":
+        if args.input is None or args.archive_dir is None:
+            parser.error("workspace-backup requires --input and --archive-dir")
+        from .workspace_backup import backup_workspace
+        try:
+            backup_workspace(args.input, args.archive_dir)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            parser.exit(1, f"Workspace backup: {error}\n")
+        print(args.archive_dir)
+        return
     if args.command in remote_cli.COMMANDS:
         remote_cli.dispatch(parser, args)
         return

@@ -217,7 +217,10 @@ def serve(root, port):
             self.send_data(status, json.dumps(value).encode(), "application/json")
 
         def authorized(self):
-            if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}" or self.headers.get("Origin") is not None:
+            hosts = self.headers.get_all("Host", [])
+            # SSH forwards the HTTP Host header with the client's local port.
+            host = re.fullmatch(r"127\.0\.0\.1:([0-9]{1,5})", hosts[0]) if len(hosts) == 1 else None
+            if host is None or not 1 <= int(host[1]) <= 65535 or self.headers.get("Origin") is not None:
                 self.reply(403, {"error": "invalid_origin"})
                 return False
             if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()):

@@ -128,6 +128,13 @@ pub(crate) fn execute(
             return Err("timed_out".into());
         }
         if let Some(status) = child.0.try_wait().map_err(|_| "remote_worker_failed")? {
+            // Exit code 5 is reserved by remote-run --phase-stream for archived artifacts.
+            if status.code() == Some(5) {
+                return Err("remote_artifacts_archived".into());
+            }
+            if status.code() == Some(6) {
+                return Err("remote_artifact_invalid".into());
+            }
             if !status.success() {
                 return Err("remote_worker_failed".into());
             }

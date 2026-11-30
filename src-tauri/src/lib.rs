@@ -685,7 +685,7 @@ async fn restore_job(
     expected_revision: u64,
 ) -> Result<WorkspaceSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let project = app.state::<CatalogState>().get()?.restore(&id);
+        let project = app.state::<CatalogState>().get()?.restore_checked(&id);
         let _ = app.emit("job-history-changed", ());
         let project = project?;
         let snapshot = {

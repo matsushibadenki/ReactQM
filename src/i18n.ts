@@ -176,8 +176,11 @@ const errors: Record<string, [string, string, string]> = {
   queue_stopping: ['The application is shutting down.', 'アプリを終了しています。', '应用正在退出。'],
   job_not_queued: ['The job has already started or left the queue. Refresh its status.', '計算はすでに開始されたか、待機列から外れました。状態を更新してください。', '任务已开始或已离开队列，请刷新状态。'],
 
+  remote_artifact_invalid: ['Remote artifacts failed verification. The result was discarded.', 'リモート成果物の検証に失敗したため、計算結果の取り込みを中止しました。', '远程产物验证失败，已停止导入计算结果。'],
+  artifact_validation_unavailable: ['Could not start or finish HDF5 validation. Retry once the Worker is available.', 'HDF5を検証できませんでした。Workerが利用できる状態で再試行してください。', '无法完成 HDF5 验证。请在 Worker 可用后重试。'],
   artifact_invalid: ['Calculation artifacts are missing, changed or damaged. Restore was stopped.', '計算成果物が見つからないか、変更・破損しています。復元を停止しました。', '计算产物缺失、已更改或损坏，已停止恢复。'],
   remote_scope: ['Remote execution supports RHF/UHF/RKS/UKS single points with 1–16 atoms.', 'リモート実行は1〜16原子のRHF／UHF／RKS／UKS単一点計算に対応します。', '远程执行支持 1–16 个原子的 RHF／UHF／RKS／UKS 单点计算。'],
+  remote_artifacts_archived: ['Remote artifacts are archived. Restore them to the original Worker store before retrying.', 'リモート成果物はアーカイブ済みです。再取得するには元のWorkerストアへ復元してください。', '远程产物已归档。请先恢复到原 Worker 存储，再重新获取。'],
   remote_worker_failed: ['Remote Worker execution or retrieval failed.', 'リモートWorkerでの実行または成果物の取得に失敗しました。', '远程 Worker 执行或产物下载失败。'],
   remote_reconnect: ['Resume the queue to reconnect to the same remote job.', '待機列を再開すると、同じリモートジョブに再接続します。', '继续队列以重新连接同一个远程任务。'],
   remote_cancel_too_late: ['Remote cancellation arrived after the job had ended.', '取消要求が届いた時点で、リモートジョブは終了していました。', '远程任务已结束，取消请求未生效。'],

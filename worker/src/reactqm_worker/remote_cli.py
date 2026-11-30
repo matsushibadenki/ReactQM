@@ -3,10 +3,11 @@ import json
 import sqlite3
 import sys
 
-from .remote_storage import apply_retention, archive, inventory, retention_plan, verify_archive
+from .remote_storage import apply_retention, archive, inventory, retention_plan, restore_artifacts, verify_archive
 
 # CLI argument order matches each operation's public function signature.
 _STORE_OPERATIONS = {
+    "remote-restore-artifacts": (restore_artifacts, ("output_dir", "archive_dir", "job_id"), "Remote restore"),
     "remote-storage": (inventory, ("output_dir",), "Remote storage"),
     "remote-archive": (archive, ("output_dir", "archive_dir"), "Remote archive"),
     "remote-verify-archive": (verify_archive, ("archive_dir",), "Remote archive"),
@@ -53,7 +54,7 @@ def dispatch(parser, args):
     if args.command == "remote-run":
         if args.input is None or args.output_dir is None or not 1 <= args.port <= 65535:
             parser.error("remote-run requires --input, --output-dir and a valid port")
-        from .remote_client import run
+        from .remote_client import RemoteArtifactInvalid, RemoteArtifactsArchived, run
         try:
             if args.phase_stream:
                 def emit_phase(phase):
@@ -63,6 +64,10 @@ def dispatch(parser, args):
                 run(args.input, args.output_dir, args.port, on_phase=emit_phase)
             else:
                 print(json.dumps(run(args.input, args.output_dir, args.port), allow_nan=False))
+        except RemoteArtifactInvalid as error:
+            parser.exit(6 if args.phase_stream else 1, f"Remote Worker: {error}\n")
+        except RemoteArtifactsArchived as error:
+            parser.exit(5 if args.phase_stream else 1, f"Remote Worker: {error}\n")
         except (ValueError, OSError) as error:
             parser.exit(1, f"Remote Worker: {error}\n")
         return

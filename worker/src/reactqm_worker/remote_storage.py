@@ -2,6 +2,7 @@
 from contextlib import ExitStack, closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -117,6 +118,8 @@ def _check_attempt(root, identifier, name, raw_manifest, destination=None, *, al
             path = copied
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if destination is not None:
+                os.fsync(stream.fileno())
         if path.stat().st_size != size or digest != expected.get("sha256"):
             raise ValueError(f"Artifact checksum mismatch for {identifier}: {filename}")
         total_bytes += size
@@ -275,3 +278,51 @@ def apply_retention(root: Path, archive_root: Path, retain_days: int, job_id: st
             attempt.rmdir()
 
     return {"schema_version": 1, "job_id": job_id, "status": "archived", "removed_bytes": size}
+
+
+def restore_artifacts(root: Path, archive_root: Path, job_id: str) -> dict:
+    """Restore a retained job to its original queue without running it again."""
+    import tempfile
+    import uuid
+
+    if str(uuid.UUID(job_id)) != job_id:
+        raise ValueError("Invalid job ID")
+    source_db = root.resolve() / "remote.sqlite3"
+    backup_db = archive_root.resolve() / "remote.sqlite3"
+    for database in (source_db, backup_db):
+        if database.is_symlink() or not database.is_file():
+            raise ValueError("Both stores must contain an existing remote.sqlite3")
+    if source_db.samefile(backup_db):
+        raise ValueError("Expected separate Worker databases")
+
+    with store_lease(source_db.parent), store_lease(backup_db.parent):
+        with closing(sqlite3.connect(source_db.as_uri() + "?mode=rw", uri=True)) as db, db:
+            row = db.execute(
+                "SELECT digest,manifest,artifact_dir,status FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            if row is None or row[3] not in ("archived", "succeeded"):
+                raise ValueError("The selected job has no restorable result")
+            digest, manifest, directory, status = row
+            if status == "succeeded":
+                _check_attempt(source_db.parent, job_id, directory, manifest)
+                size = 0
+            else:
+                with closing(sqlite3.connect(backup_db.as_uri() + "?mode=ro", uri=True)) as backup:
+                    archived = backup.execute(
+                        "SELECT digest,manifest,artifact_dir FROM jobs WHERE id=? AND status='succeeded'",
+                        (job_id,),
+                    ).fetchone()
+                    if archived is None or archived[:2] != (digest, manifest):
+                        raise ValueError("The selected job has no matching archived copy")
+
+                # Publish verified files before making them visible to the dispatcher.
+                with tempfile.TemporaryDirectory(dir=source_db.parent) as staging:
+                    size, _ = _check_attempt(backup_db.parent, job_id, archived[2], manifest, Path(staging))
+                    restored = f"{job_id}-{uuid.uuid4().hex}"
+                    (Path(staging) / archived[2]).rename(source_db.parent / restored)
+                db.execute(
+                    "UPDATE jobs SET status='succeeded',artifact_dir=? WHERE id=?",
+                    (restored, job_id),
+                )
+
+    return {"schema_version": 1, "job_id": job_id, "status": "succeeded", "restored_bytes": size}

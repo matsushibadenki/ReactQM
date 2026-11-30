@@ -21,6 +21,8 @@
     "test:structure-import": "cargo run --manifest-path src-tauri/Cargo.toml --locked --example structure_import_probe",
     "test:window-geometry": "cargo run --manifest-path src-tauri/Cargo.toml --locked --example window_geometry_probe",
     "test:bond-render": "cargo run --manifest-path src-tauri/Cargo.toml --locked --example bond_render_probe",
+    "test:history-restore-ui": "uv run --project worker --locked --extra transition --extra screening python worker/validation/history_restore_ui.py",
+    "test:history-restore": "uv run --project worker --locked --extra transition --extra screening python worker/validation/history_restore.py",
     "test:settings": "cargo run --manifest-path src-tauri/Cargo.toml --locked --example settings_probe",
     "test:refinement": "cargo run --manifest-path src-tauri/Cargo.toml --locked --example refinement_probe",
     "test:rates": "cargo run --manifest-path src-tauri/Cargo.toml --locked --example rate_probe",
