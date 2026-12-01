@@ -3,10 +3,9 @@ use crate::{
     catalog::{Catalog, CatalogState},
     document::Document,
     settings::CalculationSettings,
-    transition::EndpointMatch,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 const HARTREE_TO_KJ_MOL: f64 = 2625.499639;
 
@@ -53,37 +52,23 @@ fn difference(a: f64, b: f64) -> Result<f64, String> {
 }
 
 fn summarize(store: &Catalog, id: &str) -> Result<(Barrier, Endpoints), String> {
-    let project = store.restore(id)?;
+    let project = store.restore_checked(id)?;
     let result = project.calculation.as_ref().ok_or("barrier_source")?;
     let transition = result.transition.as_ref();
     let source_id = transition.map_or(id, |ts| ts.source_job.as_str());
-    let source = transition.map(|_| store.restore(source_id)).transpose()?;
+    let source = transition
+        .map(|ts| ts.checked_parent(store, id, "barrier_source"))
+        .transpose()?;
     let source = source.as_ref().unwrap_or(&project);
     let path_result = source.calculation.as_ref().ok_or("barrier_source")?;
     let path = path_result.neb.as_ref().ok_or("barrier_source")?;
     let document = source.document.as_ref().ok_or("barrier_source")?;
     let identity = endpoint_identity(document, &path.positions);
-    let (peak, maximum) = path
-        .images
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.energy_hartree.total_cmp(&b.energy_hartree))
-        .ok_or("barrier_source")?;
+    let (peak, maximum) = path.peak().ok_or("barrier_source")?;
     let (kind, status, energy) = if let Some(ts) = transition {
-        if !path.climb || ts.seed_image != peak || project.settings != source.settings {
-            return Err("barrier_source".into());
-        }
-        let matched = |endpoint| {
-            ts.branches
-                .iter()
-                .any(|branch| branch.converged && branch.endpoint == Some(endpoint))
-        };
-        let confirmed = ts.imaginary_count == 1
-            && matched(EndpointMatch::Reactant)
-            && matched(EndpointMatch::Product);
         (
             "transition",
-            if confirmed {
+            if ts.confirmed() {
                 "confirmed"
             } else {
                 "unconfirmed"
@@ -156,7 +141,16 @@ pub fn compare(store: &Catalog, ids: &[String]) -> Result<Comparison, String> {
 
 #[tauri::command]
 pub async fn compare_barriers(app: AppHandle, ids: Vec<String>) -> Result<Comparison, String> {
-    tauri::async_runtime::spawn_blocking(move || compare(app.state::<CatalogState>().get()?, &ids))
-        .await
-        .map_err(|_| "barrier_source")?
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = compare(app.state::<CatalogState>().get()?, &ids);
+        if result
+            .as_ref()
+            .is_err_and(|error| error == "artifact_invalid")
+        {
+            let _ = app.emit("job-history-changed", ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| "barrier_source")?
 }

@@ -1,6 +1,6 @@
 use crate::{
     catalog::Catalog, document::Document, jobs::JobRequest, neb::frame,
-    settings::CalculationSettings, transition::EndpointMatch,
+    settings::CalculationSettings,
 };
 use serde::{Deserialize, Serialize};
 
@@ -133,21 +133,13 @@ pub(crate) struct VerifiedPath {
 }
 
 pub(crate) fn verified_path(store: &Catalog, id: &str) -> Result<VerifiedPath, String> {
-    let project = store.restore(id)?;
+    let project = store.restore_checked(id)?;
     let result = project.calculation.ok_or("refinement_source")?;
     let ts = result.transition.ok_or("refinement_source")?;
-    if ts.imaginary_count != 1
-        || ![EndpointMatch::Reactant, EndpointMatch::Product]
-            .iter()
-            .all(|endpoint| {
-                ts.branches
-                    .iter()
-                    .any(|branch| branch.converged && branch.endpoint.as_ref() == Some(endpoint))
-            })
-    {
+    if !ts.confirmed() {
         return Err("refinement_source".into());
     }
-    let source = store.restore(&ts.source_job)?;
+    let source = ts.checked_parent(store, id, "refinement_source")?;
     let source_result = source.calculation.ok_or("refinement_source")?;
     let band = source_result
         .neb

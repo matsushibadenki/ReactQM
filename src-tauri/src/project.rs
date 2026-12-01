@@ -12,8 +12,18 @@ pub struct OptimizationResult {
     pub steps: u32,
     pub max_force_ev_per_angstrom: f64,
     pub ase_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positions_angstrom: Vec<[f64; 3]>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DftGradient {
+    pub sha256: String,
+    pub libxc_version: String,
+    pub grid_response: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -32,7 +42,11 @@ pub struct Calculation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimization: Option<OptimizationResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vibrations: Option<crate::vibrations::Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spin_squared: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dft_gradient: Option<DftGradient>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<crate::fields::Field>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +94,26 @@ impl Calculation {
     }
 
     pub fn validate(&self, document: &Document) -> Result<(), String> {
+        if let Some(gradient) = &self.dft_gradient {
+            if !matches!(self.method.as_str(), "RKS" | "UKS")
+                || gradient.sha256.len() != 64
+                || !gradient.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || gradient.libxc_version.is_empty()
+                || gradient.libxc_version.len() > 64
+            {
+                return Err("result_invalid".into());
+            }
+        }
+        if let Some(report) = &self.vibrations {
+            if !report.valid(document)
+                || self.has_other_result_kind()
+                || self.escalation.is_some()
+                || self.xtb_followup.is_some()
+                || !matches!(self.method.as_str(), "RHF" | "UHF" | "RKS" | "UKS")
+            {
+                return Err("result_invalid".into());
+            }
+        }
         if self.xtb_max_force.is_some_and(|force| {
             self.method != crate::settings::SCREENING
                 || self.xtb_followup.is_some()
@@ -274,6 +308,10 @@ impl Calculation {
                 }
                 Some(output) => {
                     output.steps > 50
+                        || output.gradient_sha256.as_ref().is_some_and(|digest| {
+                            digest.len() != 64
+                                || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
                         || !(0.0..0.05).contains(&output.max_force_ev_per_angstrom)
                         || output.ase_version.is_empty()
                         || output.ase_version.len() > 64
@@ -390,6 +428,13 @@ impl Project {
 }
 
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    atomic_write(
+        path,
+        &serde_json::to_vec_pretty(value).map_err(|e| format!("storage: {e}"))?,
+    )
+}
+
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or("storage")?;
     fs::create_dir_all(parent).map_err(|e| format!("storage: {e}"))?;
     let temporary = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
@@ -398,7 +443,7 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
             .write(true)
             .create_new(true)
             .open(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(value)?)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&temporary, path)?;
         #[cfg(unix)]
@@ -420,6 +465,8 @@ mod tests {
         let mut result = Calculation {
             settings: None,
             optimization: None,
+            vibrations: None,
+            dft_gradient: None,
             spin_squared: None,
             fields: Vec::new(),
             neb: None,

@@ -302,6 +302,7 @@ main { padding-top: 0; }
 .neb-results table { width: 100%; border-collapse: collapse; margin-top: 4px; }
 .neb-results th, .neb-results td { padding: 4px; text-align: end; }
 .neb-results th:first-child { text-align: start; }
+.neb-results tr:has(button[aria-pressed=true]) { background: color-mix(in srgb, currentColor 7%, transparent); }
 .neb-results button[aria-pressed=true] { border-color: #6184b4; font-weight: 700; }
 
 .transition-result { margin-bottom: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -371,3 +372,6 @@ main { padding-top: 0; }
 .next-run h3 { font-size: 14px; margin: 0; }
 .workflow-tools > details { margin: 6px 0 0 12px; }
 .workflow-tools > summary, .result > details > summary { font-size: 12px; }
+
+.export-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.export-tools span, .export-tools small { font-size: .8rem; }

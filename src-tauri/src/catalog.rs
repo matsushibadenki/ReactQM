@@ -63,6 +63,9 @@ pub struct JobPage {
 pub struct QueueItem {
     pub remote_port: Option<u16>,
     pub optimize: bool,
+    pub vibrations: bool,
+    pub can_analyze_vibrations: bool,
+    pub grid_candidate: bool,
     pub neb: Option<bool>,
     pub transition: bool,
     pub thermochemistry: bool,
@@ -114,6 +117,10 @@ impl QueueItem {
             thermochemistry: request.is_some_and(|job| job.thermochemistry.is_some()),
             transition: request.is_some_and(|job| job.transition.is_some()),
             multiplicity: request.map(|job| job.document.spin + 1),
+            vibrations: request.is_some_and(|job| job.vibration_source.is_some()),
+            grid_candidate: request.is_some_and(JobRequest::is_grid_candidate),
+            can_analyze_vibrations: request
+                .is_some_and(|job| job.optimize && (2..=16).contains(&job.document.atoms.len())),
             optimize,
         })
     }
@@ -685,6 +692,14 @@ impl Catalog {
         if let Some(report) = &result.solution_path {
             report.verify_frames(&directory, &request.document)?;
         }
+        if let Some(report) = &result.vibrations {
+            crate::dynamics::read_frames(
+                &directory,
+                &request.document,
+                report.frame_count(),
+                &report.frames_sha256,
+            )?;
+        }
         if let Some(report) = &result.dynamics {
             report.read_frames(&directory, &request.document)?;
         }
@@ -768,6 +783,14 @@ impl Catalog {
         }
         if let Some(report) = &result.solution_path {
             report.verify_frames(&directory, &request.document)?;
+        }
+        if let Some(report) = &result.vibrations {
+            crate::dynamics::read_frames(
+                &directory,
+                &request.document,
+                report.frame_count(),
+                &report.frames_sha256,
+            )?;
         }
         if let Some(report) = &result.dynamics {
             report.read_frames(&directory, &request.document)?;
@@ -858,6 +881,25 @@ impl Catalog {
             .map(|(project, _)| project)
     }
     pub fn restore_checked(&self, id: &str) -> Result<Project, String> {
+        self.checked_payload(id, false).map(|(project, _)| project)
+    }
+
+    pub(crate) fn checked_grid(
+        &self,
+        id: &str,
+    ) -> Result<(Project, crate::grid::GridData), String> {
+        if !self.retry_source(id)?.is_grid_candidate() {
+            return Err("grid_source".into());
+        }
+        let (project, data) = self.checked_payload(id, true)?;
+        Ok((project, data.ok_or("grid_provenance")?))
+    }
+
+    fn checked_payload(
+        &self,
+        id: &str,
+        grid: bool,
+    ) -> Result<(Project, Option<crate::grid::GridData>), String> {
         let (project, checksum) = self.restore_with_field_digest(id)?;
         let directory = self.directory(id)?;
         let coordinates: Vec<_> = project
@@ -869,7 +911,7 @@ impl Catalog {
             .map(|atom| atom.position_angstrom)
             .collect();
         let payload = serde_json::to_vec(&serde_json::json!({
-            "directory": directory, "coordinates": coordinates,
+            "directory": directory, "coordinates": coordinates, "grid": grid,
         }))
         .map_err(storage)?;
         let response = crate::valence::worker_response(
@@ -880,17 +922,18 @@ impl Catalog {
             payload,
         )
         .map_err(|_| "artifact_validation_unavailable")?;
-        let response: serde_json::Value =
+        #[derive(Deserialize)]
+        struct Checked {
+            valid: bool,
+            grid: Option<crate::grid::GridData>,
+        }
+        let checked: Checked =
             serde_json::from_slice(&response).map_err(|_| "artifact_validation_unavailable")?;
-        let valid = response
-            .get("valid")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or("artifact_validation_unavailable")?;
-        if !valid || digest(&directory.join("result.h5"))?.1 != checksum {
+        if !checked.valid || digest(&directory.join("result.h5"))?.1 != checksum {
             self.update(id, "corrupt", Some("artifact_invalid"), None, None)?;
             return Err("artifact_invalid".into());
         }
-        Ok(project)
+        Ok((project, checked.grid))
     }
 
     fn restore_with_field_digest(&self, id: &str) -> Result<(Project, String), String> {
@@ -984,6 +1027,8 @@ mod tests {
     fn outputs(root: &Path, request: &JobRequest) -> Calculation {
         let result = Calculation {
             optimization: None,
+            vibrations: None,
+            dft_gradient: None,
             spin_squared: None,
             fields: Vec::new(),
             neb: None,

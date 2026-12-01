@@ -1,3 +1,4 @@
+import { VibrationPlayer, type Vibrations } from './VibrationPlayer';
 import { SolutionIrc, type SolutionPathReport } from './SolutionPath';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -10,14 +11,14 @@ type Action = { kind: 'orbit'; dx: number; dy: number } | { kind: 'zoom'; delta:
 type Valence = { documentRevision: number; index: number; status: 'inferred' | 'unsupported' | 'failed'; reason: string | null; engineVersion: string; valence: number | null; formalCharge: number | null; neighbors: number | null };
 export type Field = 'density' | 'homo' | 'lumo' | 'homo_alpha' | 'lumo_alpha' | 'homo_beta' | 'lumo_beta';
 type NebResult = { climb: boolean; steps: number; ase_version: string; max_neb_force_ev_per_angstrom: number; images: { energy_hartree: number; max_force_ev_per_angstrom: number }[] };
-export type FieldResult = { job_id: string; method: string; fields?: Field[]; neb?: NebResult; dynamics?: DynamicsReport; solution_path?: SolutionPathReport };
-type View = { ready: boolean; documentRevision: number; selected: Selection | null; showBonds: boolean; bondCount: number; bondSource: 'rdkit' | 'geometry' | 'manual'; bondStatus: string; bondEngineVersion: string | null; doubleBondCount: number; tripleBondCount: number; pixelSize: number[]; frameCount: number };
+export type FieldResult = { job_id: string; method: string; vibrations?: Vibrations; fields?: Field[]; neb?: NebResult; dynamics?: DynamicsReport; solution_path?: SolutionPathReport };
+type View = { nebImageIndex: number | null; ready: boolean; documentRevision: number; selected: Selection | null; showBonds: boolean; bondCount: number; bondSource: 'rdkit' | 'geometry' | 'manual'; bondStatus: string; bondEngineVersion: string | null; doubleBondCount: number; tripleBondCount: number; pixelSize: number[]; frameCount: number };
 const icons = { fit: 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M8 12h8m-4-4v8', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', bonds: 'm7 7 10 10M9 5l10 10M7 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6m10 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6', atom: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18m0 6v6m-3-3h6' };
 function Glyph({ name }: { name: keyof typeof icons }) { return <svg aria-hidden="true" viewBox="0 0 24 24"><path d={icons[name]} /></svg>; }
 
 export function MoleculeViewport({ locale, documentRevision, atomCount, manualBonds, editingDisabled, onEdit, result }: { locale: Locale; documentRevision: number; atomCount: number; manualBonds: boolean; editingDisabled: boolean; onEdit: (edit: Edit) => void; result: FieldResult | null }) {
   const t = messages[locale];
-  const pathMode = !!(result?.neb || result?.dynamics || result?.solution_path);
+  const pathMode = !!(result?.vibrations || result?.neb || result?.dynamics || result?.solution_path);
   const element = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View | null>(null);
   const [valence, setValence] = useState<Valence | null>(null);
@@ -144,7 +145,7 @@ export function MoleculeViewport({ locale, documentRevision, atomCount, manualBo
   const enabled = isTauri() && atomCount > 0;
   const selected = view?.documentRevision === documentRevision ? view.selected : null;
   const bondView = view?.documentRevision === documentRevision ? view : null;
-  const orderedBonds = manualBonds || bondView?.bondSource === 'rdkit';
+  const orderedBonds = bondView?.bondSource === 'manual' || bondView?.bondSource === 'rdkit';
   const atomValence = valence?.documentRevision === documentRevision && valence.index === selected?.index ? valence : null;
   const analysisStatus = atomValence?.status === 'inferred' ? t.valenceInferred : atomValence?.status === 'unsupported' ? t.valenceUnsupported : atomValence?.status === 'failed' || valenceError ? t.valenceFailed : t.valenceAnalyzing;
   const analysisReason = valenceError === 'worker_missing' ? t.valenceWorkerMissing : valenceError?.startsWith('valence_timeout') ? t.valenceTimeout : atomValence?.reason === 'open_shell' ? t.valenceOpenShell : atomValence?.reason === 'element' ? t.valenceElement : t.valenceNoAssignment;
@@ -188,7 +189,7 @@ export function MoleculeViewport({ locale, documentRevision, atomCount, manualBo
       <button type="button" className="info" aria-label={t.viewportHelp}>ⓘ<span role="tooltip" id="viewport-help">{t.viewportHelp}</span></button>
     </div>
     {result && !pathMode && result.method !== 'GFN2-xTB' ? <ElectronicFields key={`${documentRevision}/${result.job_id}`} result={result} revision={documentRevision} locale={locale} redraw={() => schedule.current()} /> : null}
-    {result?.solution_path ? <SolutionIrc key={`${documentRevision}/${result.job_id}`} report={result.solution_path} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.dynamics ? <DynamicsPlayer key={`${documentRevision}/${result.job_id}`} report={result.dynamics} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.neb ? <NebImages key={`${documentRevision}/${result.job_id}`} result={result.neb} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={() => schedule.current()} /> :
+    {result?.vibrations ? <VibrationPlayer key={`${documentRevision}/${result.job_id}`} report={result.vibrations} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.solution_path ? <SolutionIrc key={`${documentRevision}/${result.job_id}`} report={result.solution_path} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.dynamics ? <DynamicsPlayer key={`${documentRevision}/${result.job_id}`} report={result.dynamics} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.neb ? <NebImages selected={bondView?.nebImageIndex ?? null} key={`${documentRevision}/${result.job_id}`} result={result.neb} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> :
       <MoleculeEditor key={documentRevision} locale={locale} disabled={editingDisabled} selected={selected ?? null} onEdit={onEdit} />}
 
     <div className="viewport-status" role="status">
@@ -248,9 +249,8 @@ function ElectronicFields({ result, revision, locale, redraw }: { result: FieldR
   </div>;
 }
 
-function NebImages({ result, jobId, revision, locale, redraw }: { result: NebResult; jobId: string; revision: number; locale: Locale; redraw: () => void }) {
+function NebImages({ result, jobId, revision, locale, redraw, selected }: { selected: number | null; result: NebResult; jobId: string; revision: number; locale: Locale; redraw: () => void }) {
   const t = messages[locale];
-  const [selected, setSelected] = useState<number | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function show(index: number) {
@@ -258,7 +258,6 @@ function NebImages({ result, jobId, revision, locale, redraw }: { result: NebRes
     setError(null);
     try {
       await invoke('show_neb_image', { expectedRevision: revision, jobId, index });
-      setSelected(index);
       redraw();
     } catch (cause) { setError(String(cause)); }
     finally { setPending(false); }

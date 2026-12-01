@@ -103,10 +103,24 @@ pub(crate) fn read_frames(
         .collect()
 }
 
+fn playback_spec(result: &crate::project::Calculation) -> Option<(usize, &str)> {
+    if let Some(report) = &result.dynamics {
+        Some((report.frames as usize, &report.frames_sha256))
+    } else if let Some(report) = &result.vibrations {
+        Some((report.frame_count(), &report.frames_sha256))
+    } else {
+        result
+            .solution_path
+            .as_ref()
+            .map(|report| (report.frame_count(), report.frames_sha256.as_str()))
+    }
+}
+
 struct Trajectory {
     job_id: String,
     digest: String,
     frames: Vec<Document>,
+    fixed_bonds: Option<Vec<crate::renderer::scene::DisplayBond>>,
     center: glam::Vec3,
     radius: f32,
 }
@@ -134,18 +148,8 @@ pub async fn show_frame(
                 .calculation
                 .as_ref()
                 .filter(|result| result.job_id == job_id)
-                .and_then(|result| {
-                    result
-                        .dynamics
-                        .as_ref()
-                        .map(|report| (report.frames as usize, report.frames_sha256.clone()))
-                        .or_else(|| {
-                            result
-                                .solution_path
-                                .as_ref()
-                                .map(|report| (report.frame_count(), report.frames_sha256.clone()))
-                        })
-                })
+                .and_then(playback_spec)
+                .map(|(count, digest)| (count, digest.to_owned()))
                 .ok_or("result_invalid")?;
             (
                 workspace.project.document.clone().ok_or("no_document")?,
@@ -160,18 +164,19 @@ pub async fn show_frame(
             let store = catalog.get()?;
             let restored = store.restore(&job_id)?;
             if restored.document.as_ref() != Some(&base)
-                || !restored.calculation.as_ref().is_some_and(|result| {
-                    result.dynamics.as_ref().is_some_and(|value| {
-                        value.frames_sha256 == report.1 && value.frames as usize == report.0
-                    }) || result.solution_path.as_ref().is_some_and(|value| {
-                        value.frames_sha256 == report.1 && value.frame_count() == report.0
-                    })
-                })
+                || restored.calculation.as_ref().and_then(playback_spec)
+                    != Some((report.0, report.1.as_str()))
             {
                 return Err("artifact_invalid".into());
             }
             let frames = read_frames(&store.directory(&job_id)?, &base, report.0, &report.1)?;
-            let center = crate::renderer::scene::Scene::from_document(Some(&base)).center;
+            let equilibrium = crate::renderer::scene::Scene::from_document(Some(&base));
+            let center = equilibrium.center;
+            let fixed_bonds = restored
+                .calculation
+                .as_ref()
+                .filter(|result| result.vibrations.is_some())
+                .map(|_| equilibrium.bonds);
             let radius = frames
                 .iter()
                 .flat_map(|frame| &frame.atoms)
@@ -185,6 +190,7 @@ pub async fn show_frame(
                 job_id: job_id.clone(),
                 digest: report.1,
                 frames,
+                fixed_bonds,
                 center,
                 radius,
             });
@@ -202,10 +208,19 @@ pub async fn show_frame(
         {
             return Err("result_invalid".into());
         }
-        workspace
-            .renderer
-            .preview_path_image(frame, expected_revision, path.center, path.radius);
-        workspace.neb_image = Some((expected_revision, job_id, frame.clone()));
+        workspace.renderer.preview_path_image(
+            frame,
+            expected_revision,
+            path.center,
+            path.radius,
+            path.fixed_bonds.as_deref(),
+        );
+        workspace.path_preview = Some(crate::state::PathPreview {
+            revision: expected_revision,
+            job_id,
+            document: frame.clone(),
+            neb_index: None,
+        });
         Ok(())
     })
     .await

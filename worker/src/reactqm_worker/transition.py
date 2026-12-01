@@ -9,6 +9,26 @@ MATCH_RMSD = 0.35
 IMAGINARY_CUTOFF = 20.0
 
 
+def path_digest(hessian, trajectories):
+    import hashlib
+    import numpy as np
+
+    digest = hashlib.sha256()
+    for array in (hessian, *trajectories):
+        digest.update(np.asarray(array, dtype="<f8").tobytes())
+    return digest.hexdigest()
+
+
+def aligned_rmsd(reference, actual):
+    import numpy as np
+
+    a = np.asarray(reference) - np.mean(reference, axis=0)
+    b = actual - actual.mean(axis=0)
+    u, _, vt = np.linalg.svd(a.T @ b)
+    u[:, -1] *= np.linalg.det(u @ vt)
+    return float(np.sqrt(np.mean(np.sum((a @ u @ vt - b)**2, axis=1))))
+
+
 def run(request, emit, *, solvent=None):
     import numpy as np
     from ase import Atoms, units
@@ -80,13 +100,6 @@ def run(request, emit, *, solvent=None):
     frequencies = [float(-abs(value.imag) if value.imag else value.real) for value in modes["freq_wavenumber"]]
     imaginary = sum(value < -IMAGINARY_CUTOFF for value in frequencies)
 
-    def rmsd(reference, actual):
-        a = np.asarray(reference) - np.mean(reference, axis=0)
-        b = actual - actual.mean(axis=0)
-        u, _, vt = np.linalg.svd(a.T @ b)
-        u[:, -1] *= np.linalg.det(u @ vt)
-        return float(np.sqrt(np.mean(np.sum((a @ u @ vt - b)**2, axis=1))))
-
     branches, trajectories = [], []
     if imaginary == 1:
         for direction in ("forward", "reverse"):
@@ -104,7 +117,7 @@ def run(request, emit, *, solvent=None):
                 trajectory.append(atoms.positions.tolist())
             force = float(np.linalg.norm(atoms.get_forces(), axis=1).max())
             converged = converged and force < IRC_FMAX
-            a, b = (rmsd(source[key], atoms.positions) for key in ("reactant", "product"))
+            a, b = (aligned_rmsd(source[key], atoms.positions) for key in ("reactant", "product"))
             match = None
             if converged and min(a, b) <= MATCH_RMSD and abs(a-b) >= 0.05:
                 match = "reactant" if a < b else "product"

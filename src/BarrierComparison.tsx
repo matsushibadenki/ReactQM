@@ -18,7 +18,7 @@ export function BarrierComparison({ ids, locale, onClear }: { ids: string[]; loc
   async function load() {
     setPending(true); setError(null); setResult(null);
     try { setResult(await invoke<Comparison>('compare_barriers', { ids })); }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(String(cause) === 'artifact_invalid' ? 'comparison_artifact_invalid' : String(cause)); }
     finally { setPending(false); }
   }
 

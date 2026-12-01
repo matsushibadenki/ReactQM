@@ -18,6 +18,15 @@ def validate_request(request: dict) -> None:
     fingerprint = request["input_hash"]
     if len(fingerprint) != 64 or any(c not in "0123456789abcdef" for c in fingerprint):
         raise ValueError("Invalid input hash")
+    if source := request.get("vibration_source"):
+        uuid.UUID(source)
+        if (request["method"] not in ("RHF", "UHF", "RKS", "UKS")
+                or not 2 <= len(request["document"]["atoms"]) <= 16
+                or any(request.get(key) for key in (
+                    "optimize", "neb", "transition", "thermochemistry", "refinement", "dynamics",
+                    "solution", "solution_path", "stoichiometry", "mace_reference", "escalation",
+                    "xtb_followup", "remote_port"))):
+            raise ValueError("Invalid vibration request")
     path = request.get("neb")
     if path is not None:
         if request.get("optimize") or request["method"] == screening.METHOD:
@@ -164,7 +173,7 @@ def atomic_json(path: Path, value: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def evaluate(request, emit, checkpoint=None, on_converged=None, *, solvent=None):
+def evaluate(request, emit, checkpoint=None, on_converged=None, *, solvent=None, grid_response=None):
     """Return energy in hartree, gradient in hartree/bohr and coordinates in Å."""
     validate_request(request)
     import numpy as np
@@ -193,7 +202,10 @@ def evaluate(request, emit, checkpoint=None, on_converged=None, *, solvent=None)
         raise ArithmeticError("not_converged")
     if not math.isfinite(energy):
         raise ValueError("Non-finite energy")
-    gradients = solver.nuc_grad_method().kernel()
+    gradient_driver = solver.nuc_grad_method()
+    if grid_response is not None:
+        gradient_driver.grid_response = grid_response
+    gradients = gradient_driver.kernel()
     if gradients.shape != (len(document["atoms"]), 3) or not np.isfinite(gradients).all():
         raise ValueError("Invalid gradient")
     spin_squared = float(solver.spin_square()[0]) if method in ("UHF", "UKS") else None
@@ -254,6 +266,7 @@ def calculate(request: dict, output_dir: Path, emit) -> dict:
             "ase_version": output["identity"]["ase_version"], "positions_angstrom": positions,
         }
     solver = []
+    grid_response = None
     is_screening = request["method"] == screening.METHOD and request.get("xtb_followup") is None
     if request.get("xtb_followup") is not None:
         from ase import units
@@ -438,9 +451,10 @@ def calculate(request: dict, output_dir: Path, emit) -> dict:
         engine_version = pyscf.__version__
     elif request.get("transition") is not None:
         import pyscf
-        from .transition import run
+        from .transition import path_digest, run
 
         transition, trajectories, hessian, energy, gradients, coordinates, spin_squared = run(request, emit)
+        transition["path_sha256"] = path_digest(hessian, trajectories)
         transition.update({key: request["transition"][key] for key in ("source_job", "seed_image")})
         engine_version = pyscf.__version__
     elif request.get("neb") is not None:
@@ -463,7 +477,11 @@ def calculate(request: dict, output_dir: Path, emit) -> dict:
         spin_squared = None
     else:
         import pyscf
-        energy, gradients, coordinates, spin_squared = evaluate(evaluation_request, evaluation_emit, str(output_dir / "scf.chk"), on_converged=solver.append)
+        if request["method"] in ("RKS", "UKS") and not (request.get("vibration_source") or request.get("mace_reference")):
+            grid_response = True
+        energy, gradients, coordinates, spin_squared = evaluate(
+            evaluation_request, evaluation_emit, str(output_dir / "scf.chk"),
+            on_converged=solver.append, grid_response=grid_response)
         engine_version = pyscf.__version__
     mace_reference = None
     if request.get("mace_reference") is not None:
@@ -473,6 +491,7 @@ def calculate(request: dict, output_dir: Path, emit) -> dict:
                           "forces_ev_per_angstrom": (-gradients * units.Hartree / units.Bohr).tolist()}
         solver.clear()
     if optimization is not None:
+        import hashlib
         import numpy as np
         from ase import units
 
@@ -480,6 +499,7 @@ def calculate(request: dict, output_dir: Path, emit) -> dict:
         if max_force >= 0.05:
             raise ArithmeticError("not_converged")
         optimization["max_force_ev_per_angstrom"] = max_force
+        optimization["gradient_sha256"] = hashlib.sha256(gradients.astype("<f8").tobytes()).hexdigest()
     settings = request.get("settings")
     temporary = output_dir / "result.h5.tmp"
     fields = []
@@ -523,7 +543,10 @@ def calculate(request: dict, output_dir: Path, emit) -> dict:
             group.attrs["selection_json"] = json.dumps(mace_reference["selection"], sort_keys=True)
             group.create_dataset("forces", data=mace_reference["forces_ev_per_angstrom"]).attrs["unit"] = "eV/angstrom"
         if gradients is not None:
-            artifact.create_dataset("gradient", data=gradients).attrs["unit"] = "hartree/bohr"
+            gradient_dataset = artifact.create_dataset("gradient", data=gradients)
+            gradient_dataset.attrs["unit"] = "hartree/bohr"
+            if grid_response is not None:
+                gradient_dataset.attrs["grid_response"] = grid_response
         artifact.create_dataset("coordinates", data=coordinates).attrs["unit"] = "angstrom"
         if xtb_followup is not None:
             group = artifact.create_group("xtb_followup")
@@ -632,7 +655,12 @@ def calculate(request: dict, output_dir: Path, emit) -> dict:
             group.create_dataset("positions", data=band.summary["positions"]).attrs["unit"] = "angstrom"
             group.create_dataset("forces", data=band.forces).attrs["unit"] = "eV/angstrom"
             group.create_dataset("energies", data=[image["energy_hartree"] for image in band.summary["images"]]).attrs["unit"] = "hartree"
-        if solver:
+        vibrations = None
+        if request.get("vibration_source"):
+            from .vibrations import write
+            emit({"kind": "progress", "schema_version": 1, "job_id": request["job_id"], "cycle": request["max_cycle"] + 1})
+            vibrations = write(artifact, solver[0], coordinates, output_dir, request)
+        elif solver:
             from .fields import write_fields
             fields = write_fields(artifact, solver[0])
     with temporary.open("rb") as stream:
@@ -641,6 +669,15 @@ def calculate(request: dict, output_dir: Path, emit) -> dict:
     result = {"job_id": request["job_id"], "input_hash": request["input_hash"], "method": request["method"],
               "basis": request["basis"], "energy_hartree": energy, "converged": True,
               "engine_version": engine_version, "elapsed_seconds": time.monotonic() - started}
+    if grid_response is not None and optimization is None:
+        import hashlib
+        result["dft_gradient"] = {
+            "sha256": hashlib.sha256(gradients.astype("<f8").tobytes()).hexdigest(),
+            "libxc_version": dft.libxc.__version__,
+            "grid_response": grid_response,
+        }
+    if vibrations is not None:
+        result["vibrations"] = vibrations
     if settings is not None:
         result["settings"] = settings
     if optimization is not None:

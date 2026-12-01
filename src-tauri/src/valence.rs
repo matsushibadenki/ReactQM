@@ -287,6 +287,15 @@ async fn perceive(
         if workspace.document_revision != expected_revision {
             return Err("stale_document".into());
         }
+        // A result can attach a trajectory while the bond worker is still running.
+        // Its input geometry must not overwrite the bonds of a previewed frame.
+        if workspace.path_preview.as_ref().is_some_and(|preview| {
+            preview.revision == expected_revision
+                && workspace.project.calculation.as_ref().map(|r| &r.job_id)
+                    == Some(&preview.job_id)
+        }) {
+            return result;
+        }
         let (status, version, bonds) = match &result {
             Ok(analysis) => (
                 analysis.status.clone(),

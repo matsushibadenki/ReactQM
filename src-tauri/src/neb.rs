@@ -84,6 +84,13 @@ impl NebInput {
 }
 
 impl NebResult {
+    pub(crate) fn peak(&self) -> Option<(usize, &Image)> {
+        self.images
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.energy_hartree.total_cmp(&b.energy_hartree))
+    }
+
     pub fn validate(&self, document: &Document, converged: bool) -> Result<(), String> {
         if self.steps > 50
             || self.ase_version.is_empty()

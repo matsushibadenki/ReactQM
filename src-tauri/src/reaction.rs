@@ -297,31 +297,19 @@ pub fn show_neb_image(
     app: AppHandle,
     expected_revision: u64,
     job_id: String,
-    index: Option<usize>,
+    index: usize,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut workspace = state.0.lock().map_err(|_| "storage")?;
     crate::check_revision(&workspace, expected_revision)?;
-    let result = workspace
+    if workspace
         .project
         .calculation
         .as_ref()
-        .filter(|result| result.job_id == job_id)
-        .ok_or("result_invalid")?;
-    let path = result.neb.as_ref().ok_or("result_invalid")?;
-    let base = workspace.project.document.as_ref().ok_or("no_document")?;
-    let index = index.ok_or("result_invalid")?;
-    let image = crate::neb::frame(base, path.positions.get(index).ok_or("result_invalid")?)?;
-    let center = crate::renderer::scene::Scene::from_document(Some(base)).center;
-    let radius = path
-        .positions
-        .iter()
-        .flatten()
-        .map(|position| glam::Vec3::from_array(position.map(|v| v as f32)).distance(center) + 0.8)
-        .fold(0.5, f32::max);
-    workspace
-        .renderer
-        .preview_path_image(&image, expected_revision, center, radius);
-    workspace.neb_image = Some((expected_revision, job_id, image));
-    Ok(())
+        .map(|result| &result.job_id)
+        != Some(&job_id)
+    {
+        return Err("result_invalid".into());
+    }
+    workspace.select_neb_image(index)
 }

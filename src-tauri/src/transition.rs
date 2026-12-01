@@ -33,6 +33,8 @@ pub struct Branch {
 #[serde(deny_unknown_fields)]
 pub struct TransitionResult {
     pub sella_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_sha256: Option<String>,
     pub steps: u32,
     pub frequencies_cm1: Vec<f64>,
     pub imaginary_count: usize,
@@ -62,11 +64,67 @@ impl TransitionInput {
 }
 
 impl TransitionResult {
+    pub(crate) fn confirmed(&self) -> bool {
+        self.imaginary_count == 1
+            && [EndpointMatch::Reactant, EndpointMatch::Product]
+                .iter()
+                .all(|endpoint| {
+                    self.branches.iter().any(|branch| {
+                        branch.converged && branch.endpoint.as_ref() == Some(endpoint)
+                    })
+                })
+    }
+
+    pub(crate) fn checked_parent(
+        &self,
+        store: &crate::catalog::Catalog,
+        id: &str,
+        error: &'static str,
+    ) -> Result<crate::project::Project, String> {
+        let request = store.retry_source(id)?;
+        let input = request.transition.as_ref().ok_or(error)?;
+        let parent = store.restore_checked(&self.source_job)?;
+        let path = parent
+            .calculation
+            .as_ref()
+            .and_then(|c| c.neb.as_ref())
+            .ok_or(error)?;
+        let document = parent.document.as_ref().ok_or(error)?;
+        let (peak, _) = path.peak().ok_or(error)?;
+        if !path.climb
+            || self.seed_image != peak
+            || request.effective_settings() != parent.settings
+            || input.reactant != path.positions[0]
+            || input.product != path.positions[4]
+            || request.document.charge != document.charge
+            || request.document.spin != document.spin
+            || !request
+                .document
+                .atoms
+                .iter()
+                .map(|a| a.atomic_number)
+                .eq(document.atoms.iter().map(|a| a.atomic_number))
+            || !request
+                .document
+                .atoms
+                .iter()
+                .map(|a| a.position_angstrom)
+                .eq(path.positions[peak].iter().copied())
+        {
+            return Err(error.into());
+        }
+        Ok(parent)
+    }
+
     pub fn validate(&self, document: &Document) -> Result<(), String> {
         let dimension = 3 * document.atoms.len();
         if !(2..=16).contains(&document.atoms.len())
             || uuid::Uuid::parse_str(&self.source_job).is_err()
             || !(1..=3).contains(&self.seed_image)
+            || self
+                .path_sha256
+                .as_ref()
+                .is_some_and(|s| s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()))
             || self.sella_version.is_empty()
             || self.sella_version.len() > 64
             || self.steps > 35
@@ -122,19 +180,13 @@ pub fn from_path(
     id: &str,
     revision: u64,
 ) -> Result<JobRequest, String> {
-    let project = store.restore(id)?;
+    let project = store.restore_checked(id)?;
     let result = project.calculation.ok_or("transition_source")?;
     let path = result
         .neb
         .filter(|path| path.climb)
         .ok_or("transition_source")?;
-    let peak = path
-        .images
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.energy_hartree.total_cmp(&b.energy_hartree))
-        .ok_or("transition_source")?
-        .0;
+    let (peak, _) = path.peak().ok_or("transition_source")?;
     if !(1..path.images.len() - 1).contains(&peak) {
         return Err("transition_peak".into());
     }

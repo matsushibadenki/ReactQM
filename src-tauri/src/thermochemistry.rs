@@ -1,6 +1,4 @@
-use crate::{
-    catalog::Catalog, document::Document, jobs::JobRequest, neb::frame, transition::EndpointMatch,
-};
+use crate::{catalog::Catalog, document::Document, jobs::JobRequest, neb::frame};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -166,21 +164,13 @@ pub fn from_transition(
     solvent: Option<Solvent>,
     quasi_rrho: bool,
 ) -> Result<JobRequest, String> {
-    let project = store.restore(id)?;
+    let project = store.restore_checked(id)?;
     let result = project.calculation.ok_or("thermo_source")?;
     let ts = result.transition.ok_or("thermo_source")?;
-    if ts.imaginary_count != 1
-        || ![EndpointMatch::Reactant, EndpointMatch::Product]
-            .iter()
-            .all(|endpoint| {
-                ts.branches
-                    .iter()
-                    .any(|branch| branch.converged && branch.endpoint.as_ref() == Some(endpoint))
-            })
-    {
+    if !ts.confirmed() {
         return Err("thermo_source".into());
     }
-    let source = store.restore(&ts.source_job)?;
+    let source = ts.checked_parent(store, id, "thermo_source")?;
     let source_result = source.calculation.ok_or("thermo_source")?;
     let band = source_result
         .neb

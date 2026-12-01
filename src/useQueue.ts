@@ -15,6 +15,9 @@ export type QueueItem = {
   mace?: boolean;
   stoichiometry?: boolean;
   optimize?: boolean;
+  vibrations?: boolean;
+  canAnalyzeVibrations?: boolean;
+  gridCandidate?: boolean;
   dynamics?: DynamicsInput | null;
   solution?: Solvent | null;
   solutionPath?: Solvent | null;

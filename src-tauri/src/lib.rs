@@ -1,4 +1,3 @@
-mod remote_worker;
 pub mod barriers;
 pub mod catalog;
 pub mod document;
@@ -6,6 +5,8 @@ pub mod dynamics;
 mod editor;
 pub mod escalation;
 pub mod fields;
+pub mod grid;
+pub mod history_export;
 pub mod jobs;
 pub mod layout;
 pub mod mace;
@@ -16,6 +17,7 @@ pub mod project;
 pub mod rates;
 mod reaction;
 pub mod refinement;
+mod remote_worker;
 pub mod renderer;
 mod research;
 pub mod scheduler;
@@ -28,6 +30,7 @@ pub mod structure;
 pub mod thermochemistry;
 pub mod transition;
 pub mod valence;
+pub mod vibrations;
 pub mod window_geometry;
 pub mod xtb_followup;
 
@@ -526,6 +529,30 @@ async fn start_refinement(
 }
 
 #[tauri::command]
+async fn queue_other_grid(
+    app: tauri::AppHandle,
+    id: String,
+    expected_revision: u64,
+) -> Result<WorkspaceSnapshot, String> {
+    queue_verified_job(app, expected_revision, move |store| {
+        grid::counterpart(store, &id, expected_revision)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn start_vibrations(
+    app: tauri::AppHandle,
+    id: String,
+    expected_revision: u64,
+) -> Result<WorkspaceSnapshot, String> {
+    queue_verified_job(app, expected_revision, move |store| {
+        vibrations::from_optimization(store, &id, expected_revision)
+    })
+    .await
+}
+
+#[tauri::command]
 fn start_optimization(
     app: tauri::AppHandle,
     expected_revision: u64,
@@ -737,36 +764,45 @@ async fn update_viewport(
                 let result = (|| {
                     let state = app.state::<AppState>();
                     let mut workspace = state.0.lock().map_err(|e| e.to_string())?;
+                    if workspace.path_preview.as_ref().is_some_and(|preview| {
+                        preview.revision != workspace.document_revision
+                            || workspace.project.calculation.as_ref().map(|r| &r.job_id)
+                                != Some(&preview.job_id)
+                    }) {
+                        workspace.path_preview = None;
+                        workspace.renderer.invalidate_scene();
+                    }
+                    if workspace.path_preview.is_none()
+                        && workspace
+                            .project
+                            .calculation
+                            .as_ref()
+                            .is_some_and(|r| r.neb.is_some())
+                    {
+                        workspace.select_neb_image(0)?;
+                    }
                     let state::Workspace {
                         renderer,
                         project,
                         document_revision,
-                        neb_image,
+                        path_preview,
                         ..
                     } = &mut *workspace;
-                    let job = project
-                        .calculation
-                        .as_ref()
-                        .map(|result| result.job_id.as_str());
-                    if neb_image.as_ref().is_some_and(|(revision, source, _)| {
-                        *revision != *document_revision || Some(source.as_str()) != job
-                    }) {
-                        *neb_image = None;
-                        renderer.invalidate_scene();
-                    }
-                    renderer.update(
+                    let mut snapshot = renderer.update(
                         webview.inner().cast(),
                         request,
-                        neb_image
+                        path_preview
                             .as_ref()
-                            .map(|(_, _, document)| document)
+                            .map(|p| &p.document)
                             .or(project.document.as_ref()),
                         *document_revision,
                         project
                             .calculation
                             .as_ref()
                             .map(|result| result.job_id.as_str()),
-                    )
+                    )?;
+                    snapshot.neb_image_index = path_preview.as_ref().and_then(|p| p.neb_index);
+                    Ok(snapshot)
                 })();
                 let _ = sender.try_send(result);
             })
@@ -882,6 +918,8 @@ pub fn run() {
             start_transition,
             start_thermochemistry,
             start_refinement,
+            grid::compare_dft_grids,
+            queue_other_grid,
             barriers::compare_barriers,
             rates::compare_rates,
             reaction::show_neb_image,
@@ -903,9 +941,11 @@ pub fn run() {
             cancel_queued_job,
             list_jobs,
             restore_job,
+            history_export::export_history,
             retry_job,
             start_calculation,
             start_optimization,
+            start_vibrations,
             resume_optimization,
             set_calculation_settings,
             cancel_job

@@ -202,6 +202,22 @@ impl Document {
             .ok_or_else(|| "element".into())
     }
 
+    pub(crate) fn write_xyz(&self, output: &mut Vec<u8>, comment: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        writeln!(output, "{}", self.atoms.len())?;
+        writeln!(output, "{comment}")?;
+        let symbols: Vec<_> = SYMBOLS.split_whitespace().collect();
+        for atom in &self.atoms {
+            let [x, y, z] = atom.position_angstrom;
+            writeln!(
+                output,
+                "{} {x} {y} {z}",
+                symbols[usize::from(atom.atomic_number) - 1]
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn fingerprint(&self) -> String {
         format!(
             "{:x}",

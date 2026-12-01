@@ -35,6 +35,8 @@ pub struct JobRequest {
     #[serde(default, skip_serializing_if = "is_false")]
     pub optimize: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vibration_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neb: Option<crate::neb::NebInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<crate::transition::TransitionInput>,
@@ -61,13 +63,34 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 impl JobRequest {
+    fn is_single_point(&self) -> bool {
+        !self.optimize
+            && self.vibration_source.is_none()
+            && self.neb.is_none()
+            && self.transition.is_none()
+            && self.thermochemistry.is_none()
+            && self.refinement.is_none()
+            && self.dynamics.is_none()
+            && self.solution.is_none()
+            && self.solution_path.is_none()
+            && self.stoichiometry.is_none()
+            && self.mace_reference.is_none()
+            && self.escalation.is_none()
+            && self.xtb_followup.is_none()
+    }
+
+    pub fn is_grid_candidate(&self) -> bool {
+        matches!(self.method.as_str(), "RKS" | "UKS") && self.is_single_point()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.document.validate()?;
-        if let Some(port) = self.remote_port {
-            if port == 0
-                || !(1..=16).contains(&self.document.atoms.len())
+        if let Some(source) = &self.vibration_source {
+            if uuid::Uuid::parse_str(source).is_err()
+                || !(2..=16).contains(&self.document.atoms.len())
                 || !matches!(self.method.as_str(), "RHF" | "UHF" | "RKS" | "UKS")
                 || self.optimize
+                || self.remote_port.is_some()
                 || self.neb.is_some()
                 || self.transition.is_some()
                 || self.thermochemistry.is_some()
@@ -79,6 +102,15 @@ impl JobRequest {
                 || self.mace_reference.is_some()
                 || self.escalation.is_some()
                 || self.xtb_followup.is_some()
+            {
+                return Err("vibration_source".into());
+            }
+        }
+        if let Some(port) = self.remote_port {
+            if port == 0
+                || !(1..=16).contains(&self.document.atoms.len())
+                || !matches!(self.method.as_str(), "RHF" | "UHF" | "RKS" | "UKS")
+                || !self.is_single_point()
             {
                 return Err("remote_scope".into());
             }
@@ -295,6 +327,7 @@ impl JobRequest {
         let document = self.result_document(result)?;
         result.validate(&document)?;
         if result.input_hash != self.input_hash
+            || result.vibrations.as_ref().map(|r| &r.source_job) != self.vibration_source.as_ref()
             || result.optimization.is_some() != self.optimize
             || result.job_id != self.job_id
             || result.method != self.method
@@ -399,6 +432,7 @@ impl JobRequest {
             remote_port: None,
             settings: None,
             optimize: false,
+            vibration_source: None,
             neb: None,
             transition: None,
             thermochemistry: None,

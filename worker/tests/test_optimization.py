@@ -1,7 +1,9 @@
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ase import units
 from pyscf import gto, scf
@@ -45,6 +47,31 @@ class OptimizationTests(unittest.TestCase):
             force = abs(energy(distance + step) - energy(distance - step)) * units.Hartree / (2 * step)
             self.assertAlmostEqual(final["max_force_ev_per_angstrom"], force, delta=2e-5)
             self.assertLess(force, 0.01)
+
+    def test_dft_checkpoint_preserves_gradient_convention(self):
+        from reactqm_worker.calculation import evaluate
+
+        job = request()
+        job["document"]["atoms"][1]["position_angstrom"][2] = 1.3
+        job["method"] = "RKS"
+        job["settings"] = {**{k: job[k] for k in ("method", "basis", "max_cycle", "conv_tol")},
+                           "xc": "PBE", "grid_level": 3}
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "run"
+            checkpoint = directory / "optimization-checkpoint.json"
+            first = optimize(job, directory, .001, 1, False)
+            self.assertFalse(first["converged"])
+            self.assertIs(first["identity"]["dft_grid_response"], True)
+            for legacy in (False, True):
+                saved = json.loads(checkpoint.read_bytes())
+                if legacy:
+                    del saved["identity"]["dft_grid_response"]
+                    checkpoint.write_text(json.dumps(saved))
+                with patch("reactqm_worker.optimization.evaluate", wraps=evaluate) as driver:
+                    optimize(job, directory, .001, 1, True)
+                self.assertTrue(driver.called)
+                for call in driver.call_args_list:
+                    self.assertIs(call.kwargs["grid_response"], None if legacy else True)
 
     def test_pbe_water_lowers_energy_and_meets_force_threshold(self):
         job = request()

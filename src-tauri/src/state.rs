@@ -36,9 +36,16 @@ pub struct ActiveJob {
     pub cancel: Arc<AtomicBool>,
 }
 
+pub struct PathPreview {
+    pub revision: u64,
+    pub job_id: String,
+    pub document: Document,
+    pub neb_index: Option<usize>,
+}
+
 #[derive(Default)]
 pub struct Workspace {
-    pub neb_image: Option<(u64, String, Document)>,
+    pub path_preview: Option<PathPreview>,
     pub project: Project,
     pub renderer: Renderer,
     pub layout: PanelLayout,
@@ -93,6 +100,31 @@ pub struct StructureSummary {
     pub input_hash: String,
 }
 impl Workspace {
+    pub(crate) fn select_neb_image(&mut self, index: usize) -> Result<(), String> {
+        let result = self.project.calculation.as_ref().ok_or("result_invalid")?;
+        let path = result.neb.as_ref().ok_or("result_invalid")?;
+        let base = self.project.document.as_ref().ok_or("no_document")?;
+        let document = crate::neb::frame(base, path.positions.get(index).ok_or("result_invalid")?)?;
+        let center = crate::renderer::scene::Scene::from_document(Some(base)).center;
+        let radius = path
+            .positions
+            .iter()
+            .flatten()
+            .map(|position| {
+                glam::Vec3::from_array(position.map(|v| v as f32)).distance(center) + 0.8
+            })
+            .fold(0.5, f32::max);
+        self.renderer
+            .preview_path_image(&document, self.document_revision, center, radius, None);
+        self.path_preview = Some(PathPreview {
+            revision: self.document_revision,
+            job_id: result.job_id.clone(),
+            document,
+            neb_index: Some(index),
+        });
+        Ok(())
+    }
+
     pub fn replace_project(&mut self, project: Project) -> Result<(), String> {
         if project == self.project {
             if self.active_job.is_none() {
@@ -260,6 +292,8 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let calculation = Calculation {
             optimization: None,
+            vibrations: None,
+            dft_gradient: None,
             spin_squared: None,
             fields: Vec::new(),
             neb: None,

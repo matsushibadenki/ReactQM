@@ -1,5 +1,9 @@
 export type Locale = 'en' | 'ja' | 'zh-CN';
 const en = {
+    gridHelp: 'Compare grid 5 minus grid 3. RMS and maximum use the length of each atom’s force difference vector (eV/Å).',
+    compareGrids: 'Compare DFT grids', selectGrid: 'Select for DFT grid comparison', queueOtherGrid: 'Queue the other grid', maxGridForce: 'Maximum |ΔF|',
+    exportResults: 'Export calculation results', exportSelect: 'Select for export', exportBusy: 'Exporting…', exportSaved: 'File saved', exportTrajectory: 'MD trajectory',
+    irIntensity: 'IR intensity', irNotConverged: 'IR intensity unavailable · displaced SCF did not converge', queueVibrations: 'Queue harmonic analysis', playMode: 'Play mode', stopMode: 'Stop mode', modeHelp: 'Playback scales the largest atomic displacement to 0.15 Å. Negative frequencies indicate imaginary modes.',
     executionTarget: 'Single-point execution target', localWorker: 'Local', remoteWorker: 'Remote Worker', remoteConnecting: 'Connecting', remoteWaiting: 'Waiting on Worker', remoteComputing: 'Computing', remoteRetrieving: 'Retrieving results', remoteReconnecting: 'Reconnecting',
     optimizeStructure: 'Geometry optimization', enqueueOptimization: 'Queue optimization', resumeOptimization: 'Resume from saved geometry', optimizationStep: 'Geometry step', maximumForce: 'Maximum force', optimizationHelp: 'ASE BFGS, up to 50 steps, maximum force below 0.05 eV/Å. Uses the selected electronic settings.',
   moleculeEditor: 'Molecule editor', addAtom: 'Add atom', moveAtom: 'Move atom', deleteAtom: 'Delete atom', editBond: 'Edit bond', elementSymbol: 'Element', bondOrder: 'Bond order', noBond: 'No bond', singleBond: 'Single', doubleBond: 'Double', tripleBond: 'Triple', pickBondPartner: 'Select the other atom', bondSourceManual: 'Edited bonds', editorHelp: 'Select an atom in 3D or press Enter to cycle. Shift-drag an atom to move it, or enter XYZ coordinates. For a bond, select the first atom, activate Edit bond, then select the second. If an atom edit makes the spin incompatible, the app uses the lowest compatible multiplicity.',
@@ -53,6 +57,10 @@ const en = {
 export const messages: Record<Locale, typeof en> = {
   en,
   ja: {
+    gridHelp: 'エネルギー差はグリッド5 − 3。最大値とRMSは各原子の力ベクトルの差の大きさ（eV/Å）から求めます。',
+    compareGrids: 'DFTグリッドを比較', selectGrid: 'DFTグリッド比較に選択', queueOtherGrid: 'もう一方のグリッドを待機列へ', maxGridForce: '最大 |ΔF|',
+    exportResults: '計算結果を書き出す', exportSelect: '書き出す計算を選択', exportBusy: '書き出し中…', exportSaved: 'ファイルを保存しました', exportTrajectory: 'MD軌跡',
+    irIntensity: 'IR強度', irNotConverged: 'IR強度は未確定 · 変位構造のSCFが未収束', queueVibrations: '振動解析を待機列に追加', playMode: '振動モードを再生', stopMode: '振動モードを停止', modeHelp: '最大の原子変位を0.15 Åに拡大して再生します。負の振動数は虚振動を表します。',
     executionTarget: '単一点計算の実行先', localWorker: 'ローカル', remoteWorker: 'リモートWorker', remoteConnecting: '接続中', remoteWaiting: 'Workerで待機中', remoteComputing: '計算中', remoteRetrieving: '結果を取得中', remoteReconnecting: '再接続中',
     optimizeStructure: '構造最適化', enqueueOptimization: '最適化を追加', resumeOptimization: '保存座標から再開', optimizationStep: '構造ステップ', maximumForce: '最大力', optimizationHelp: '選択中の計算条件でASE BFGSを実行します。最大50ステップ、最大力0.05 eV/Å未満で収束します。',
     moleculeEditor: '分子エディター', addAtom: '原子を追加', moveAtom: '原子を移動', deleteAtom: '原子を削除', editBond: '結合を編集', elementSymbol: '元素', bondOrder: '結合次数', noBond: '結合なし', singleBond: '単結合', doubleBond: '二重結合', tripleBond: '三重結合', pickBondPartner: '結合相手の原子を選択', bondSourceManual: '手動編集した結合', editorHelp: '3D上のクリックまたはEnterで原子を選択します。Shift＋ドラッグまたはXYZ座標の入力で移動します。結合は最初の原子を選んで「結合を編集」を押し、次に相手を選びます。原子の編集でスピンが不整合になった場合は、整合する最小の多重度を使用します。',
@@ -104,6 +112,10 @@ export const messages: Record<Locale, typeof en> = {
     error: '操作に失敗しました', details: '詳細', draft: '分子入力',
   },
   'zh-CN': {
+    gridHelp: '能量差为网格 5 减网格 3。最大值和均方根按每个原子受力差向量的模（eV/Å）计算。',
+    compareGrids: '比较 DFT 网格', selectGrid: '选择以比较 DFT 网格', queueOtherGrid: '将另一网格加入队列', maxGridForce: '最大 |ΔF|',
+    exportResults: '导出计算结果', exportSelect: '选择要导出的计算', exportBusy: '正在导出…', exportSaved: '文件已保存', exportTrajectory: '分子动力学轨迹',
+    irIntensity: '红外强度', irNotConverged: '红外强度未确定 · 位移结构的 SCF 未收敛', queueVibrations: '将振动分析加入队列', playMode: '播放振动模式', stopMode: '停止振动模式', modeHelp: '播放时将最大原子位移缩放到 0.15 Å。负频率表示虚频。',
     executionTarget: '单点计算执行位置', localWorker: '本地', remoteWorker: '远程 Worker', remoteConnecting: '正在连接', remoteWaiting: '等待 Worker', remoteComputing: '正在计算', remoteRetrieving: '正在获取结果', remoteReconnecting: '正在重新连接',
     optimizeStructure: '结构优化', enqueueOptimization: '将优化加入队列', resumeOptimization: '从保存的坐标继续', optimizationStep: '优化步数', maximumForce: '最大力', optimizationHelp: '使用选定的电子结构条件运行ASE BFGS。最多50步，最大力低于0.05 eV/Å时收敛。',
     moleculeEditor: '分子编辑器', addAtom: '添加原子', moveAtom: '移动原子', deleteAtom: '删除原子', editBond: '编辑键', elementSymbol: '元素', bondOrder: '键级', noBond: '无键', singleBond: '单键', doubleBond: '双键', tripleBond: '三键', pickBondPartner: '选择另一个原子', bondSourceManual: '手动编辑的键', editorHelp: '点击三维视图或按Enter选择原子。按住Shift拖动原子，或输入XYZ坐标移动。编辑键时先选第一个原子，启用编辑键，再选另一个原子。若原子编辑后自旋不相容，则使用最小的相容多重度。',
@@ -156,6 +168,7 @@ export const messages: Record<Locale, typeof en> = {
   },
 };
 const errors: Record<string, [string, string, string]> = {
+  vibration_source: ['Select a completed gas-phase optimization with 2–16 atoms.', '2〜16原子の気相構造最適化の完了結果を選んでください。', '请选择含 2–16 个原子的气相结构优化结果。'],
   optimization_atoms: ['Optimization requires at least two atoms.', '構造最適化には原子が2個以上必要です。', '结构优化至少需要两个原子。'],
   optimization_checkpoint: ['No valid saved optimization geometry is available.', '有効な最適化の保存座標がありません。', '没有有效的优化保存坐标。'],
   optimization_limit: ['Optimization reached the step limit. Resume from history to continue.', '最適化がステップ上限に達しました。履歴から再開できます。', '优化达到步数上限，可从历史记录继续。'],
@@ -187,6 +200,15 @@ const errors: Record<string, [string, string, string]> = {
   remote_cancel_missing: ['The connected Worker has no record of this job ID.', '接続先のWorkerにこのジョブIDの記録がありません。', '当前连接的 Worker 中没有此任务 ID 的记录。'],
   remote_cancel_unconfirmed: ['Remote cancellation could not be confirmed. Check the same job ID on the Worker.', 'リモートでの取消を確認できませんでした。Workerで同じジョブIDを確認してください。', '无法确认远程取消。请在 Worker 上检查相同的任务 ID。'],
   job_invalid: ['The saved calculation request is invalid.', '保存された計算条件が不正です。', '保存的计算条件无效。'],
+  comparison_artifact_invalid: ['Comparison stopped because a selected result failed verification.', '選択した計算結果の検証に失敗したため、比較を中止しました。', '所选计算结果未通过验证，已停止比较。'],
+  grid_source: ['Select a completed gas-phase RKS or UKS single point.', '完了した気相RKS／UKS単一点計算を選んでください。', '请选择已完成的气相 RKS 或 UKS 单点计算。'],
+  grid_pair: ['Choose one result per grid (3 and 5).', 'グリッド3と5の結果を各1件選んでください。', '请分别选择一个网格 3 和网格 5 的结果。'],
+  grid_geometry: ['Geometry, atom order, charge or multiplicity differs.', '座標・原子順・電荷・多重度のいずれかが異なります。', '坐标、原子顺序、电荷或自旋多重度不同。'],
+  grid_conditions: ['The electronic settings, engine versions or grid response differ.', '電子状態の計算条件、エンジンの版、勾配のグリッド応答のいずれかが異なります。', '电子结构计算条件、引擎版本或梯度网格响应不同。'],
+  grid_provenance: ['Recalculate this job to record its gradient convention and Libxc version.', 'この履歴を再計算して、勾配のグリッド応答とLibxcの版を記録してください。', '请重新计算此任务以记录梯度网格响应和 Libxc 版本。'],
+  export_selection: ['Choose 1–100 completed jobs, or one dynamics job for a trajectory.', '完了履歴を1〜100件選んでください。軌跡は分子動力学の履歴1件を選びます。', '请选择 1–100 条已完成的计算。导出轨迹时请选择一条分子动力学计算。'],
+  export_write: ['Could not save the export file.', '書き出しファイルを保存できませんでした。', '无法保存导出文件。'],
+  export_invalid: ['Export stopped because a selected result failed verification.', '選択した計算結果の検証に失敗したため、書き出しを中止しました。', '所选计算结果未通过验证，导出已停止。'],
   job_missing: ['The calculation record was not found.', '計算記録が見つかりません。', '未找到计算记录。'],
   job_not_succeeded: ['Only completed results can be restored.', '完了した計算結果のみ復元できます。', '仅能恢复已完成的结果。'],
   job_interrupted: ['The application stopped before completion. Recalculate to start a new attempt.', '完了前にアプリが停止しました。保存条件で再計算できます。', '应用在完成前停止，可按保存条件重新计算。'],

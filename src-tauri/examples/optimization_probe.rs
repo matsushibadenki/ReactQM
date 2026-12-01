@@ -84,6 +84,30 @@ fn main() -> Result<(), String> {
     }
     assert!(result.optimization.unwrap().max_force_ev_per_angstrom < 0.05);
     println!("PASS: queue, cancel after progress, reopen, resume, verify and restore optimized geometry ({distance:.6} Å)");
+    let vibration = reactqm_lib::vibrations::from_optimization(&store, &resumed.job_id, 3)?;
+    store.enqueue(&vibration, None)?;
+    store.set_queue_paused(false)?;
+    let Claim::Ready { request, directory } = store.claim_next()? else {
+        return Err("Missing vibration claim".into());
+    };
+    run_claimed(
+        &store,
+        &request,
+        &directory,
+        &WorkerConfig::development(),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )?;
+    let restored = store.restore_checked(&vibration.job_id)?;
+    assert_eq!(restored.document, Some(optimized));
+    let modes = restored.calculation.unwrap().vibrations.unwrap();
+    assert_eq!(modes.frequencies_cm1.len(), 1);
+    assert!(modes.frequencies_cm1[0] > 20.);
+    println!(
+        "Restored stretch {:.2} cm⁻¹ and {} frames",
+        modes.frequencies_cm1[0],
+        modes.frame_count()
+    );
     drop(store);
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     Ok(())

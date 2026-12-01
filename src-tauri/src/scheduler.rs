@@ -227,6 +227,7 @@ pub fn run_claimed(
             if request.solution_path.is_some() || request.stoichiometry.is_some() {
                 1800
             } else if request.optimize
+                || request.vibration_source.is_some()
                 || request.neb.is_some()
                 || request.transition.is_some()
                 || request.thermochemistry.is_some()

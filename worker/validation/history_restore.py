@@ -98,7 +98,7 @@ def probe_workspace(name, temporary, *args):
 def mutation_targets(result):
     for kind, dataset in (
         ("solution_path", "solution_path/saddle/hessian"), ("solution", "solution/hessian"),
-        ("dynamics", "dynamics/momenta_ase"), ("neb", "neb/forces"),
+        ("vibrations", "vibrations/modes"), ("dynamics", "dynamics/momenta_ase"), ("neb", "neb/forces"),
         ("transition", "transition/hessian"), ("refinement", "refinement/energies_hartree"),
         ("thermochemistry", "thermochemistry/saddle/frequencies"),
         ("mace_reference", "mace_reference/forces"), ("mace", "forces"),
@@ -125,6 +125,21 @@ def corrupt(job_dir, dataset, report, mutation):
         elif mutation == "value":
             # Finite but different from the independently saved result energy.
             artifact["energy"][()] += 1.0
+        elif mutation == "hessian_value":
+            data[1, 1, 2, 2] += .02
+        elif mutation == "irc_endpoint":
+            data[-1, 1, 2] += .05
+        elif mutation == "irc_middle":
+            data[len(data) // 2, 1, 2] += .03
+        elif mutation == "dft_grid":
+            settings = json.loads(artifact.attrs["settings_json"])
+            settings["grid_level"] = 5 if settings["grid_level"] == 3 else 3
+            artifact.attrs["settings_json"] = json.dumps(settings)
+        elif mutation == "spin_multiplicity":
+            artifact.attrs["multiplicity"] += 2
+        elif mutation == "gradient_direction":
+            gradient = artifact["gradient"]
+            gradient[...] = -gradient[...]
         elif mutation == "nonfinite":
             if np.issubdtype(data.dtype, np.floating):
                 data[(0,) * data.ndim] = np.nan
@@ -160,6 +175,8 @@ def check_workspace(workspace, label):
         result = json.loads((workspace / "jobs" / job / "result.json").read_bytes())
         dataset, report = mutation_targets(result)
         mutations = ["shape", "unit", "value", "nonfinite"] + (["report"] if report else [])
+        if result.get("optimization", {}).get("gradient_sha256"):
+            mutations.append("gradient_direction")
         for mutation in mutations:
             with tempfile.TemporaryDirectory() as temporary:
                 copy = Path(temporary) / "mutated"
@@ -202,17 +219,21 @@ def build_probes(suite):
         *(flag for name in targets for flag in ("--example", name)))
 
 
-def fixture_workspaces(suite):
+def fixture_workspaces(suite, *, neb_only=False):
     if suite == "core":
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)
             for job in base_requests():
+                if neb_only and "neb" not in job:
+                    continue
                 request_file = path / "request.json"
                 request_file.write_text(json.dumps(job), encoding="utf-8")
                 name = job["document"]["name"]
                 workspace = path / "workspaces" / name
                 try:
                     run(PROBE, "calculate", workspace, request_file)
+                    if job.get("optimize"):
+                        run(PROBE, "vibrations", workspace, job["job_id"])
                 except subprocess.CalledProcessError:
                     keep_fixture_worker_logs(workspace, name)
                     raise

@@ -70,6 +70,7 @@ pub struct ViewportSnapshot {
     pub ready: bool,
     pub document_revision: u64,
     pub selected: Option<Selection>,
+    pub neb_image_index: Option<usize>,
     pub show_bonds: bool,
     pub bond_count: usize,
     pub bond_source: String,
@@ -137,13 +138,20 @@ impl Renderer {
         revision: u64,
         center: glam::Vec3,
         radius: f32,
+        fixed_bonds: Option<&[scene::DisplayBond]>,
     ) {
         self.scene = Scene::from_document(Some(document));
+        if let Some(bonds) = fixed_bonds {
+            self.scene.bonds = bonds.to_vec();
+        }
         self.scene.center = center;
         self.scene.radius = radius;
         self.molecule_radius = radius;
+        if self.document_revision != Some(revision) {
+            self.selected = None;
+            self.camera = Camera::default();
+        }
         self.document_revision = Some(revision);
-        self.selected = None;
         self.bond_analysis = None;
     }
     fn sync_scene(&mut self, document: Option<&Document>, revision: u64) {
@@ -383,6 +391,7 @@ impl Renderer {
         Ok(ViewportSnapshot {
             ready: self.frames > 0,
             document_revision: revision,
+            neb_image_index: None,
             selected,
             show_bonds: self.show_bonds,
             bond_count: self.scene.bonds.len(),
@@ -434,6 +443,27 @@ mod bond_tests {
         assert!(renderer
             .editor_drag(4, 2.0, [0.5, 0.5], [0.6, 0.4])
             .is_err());
+    }
+
+    #[test]
+    fn path_preview_tracks_the_same_atom_and_view_until_document_replacement() {
+        let base = Document::from_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74", 0, 0).unwrap();
+        let image = crate::neb::frame(&base, &[[0., 0., 0.], [0., 0., 0.9]]).unwrap();
+        let mut renderer = Renderer::default();
+        renderer.sync_scene(Some(&base), 1);
+        renderer.selected = Some(1);
+        renderer.camera.orbit(25.0, 10.0);
+        let yaw = renderer.camera.yaw;
+        let center = renderer.scene.center;
+        renderer.preview_path_image(&image, 1, center, 2.0, None);
+        assert_eq!(renderer.selected, Some(1));
+        assert_eq!(renderer.scene.atoms[1].position.z, 0.9);
+        assert_eq!(renderer.camera.yaw, yaw);
+        assert_eq!(renderer.scene.center, center);
+        assert_eq!(renderer.scene.radius, 2.0);
+        renderer.preview_path_image(&base, 2, center, 2.0, None);
+        assert_eq!(renderer.selected, None);
+        assert_eq!(renderer.camera.yaw, Camera::default().yaw);
     }
 
     #[test]

@@ -119,6 +119,8 @@ mod tests {
         assert_eq!(retry.settings, request.settings);
         let mut result = Calculation {
             optimization: None,
+            vibrations: None,
+            dft_gradient: None,
             spin_squared: None,
             fields: Vec::new(),
             neb: None,

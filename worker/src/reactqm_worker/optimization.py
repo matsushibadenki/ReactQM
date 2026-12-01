@@ -46,6 +46,7 @@ def optimize(request: dict, directory: Path, fmax: float, steps: int, resume: bo
     from pyscf import dft
     if request["method"] in ("RKS", "UKS"):
         identity["libxc_version"] = dft.libxc.__version__
+        identity["dft_grid_response"] = True
     if on_step is not None:
         with (directory / "input.json").open("rb") as stream:
             data = stream.read(65537)
@@ -64,6 +65,9 @@ def optimize(request: dict, directory: Path, fmax: float, steps: int, resume: bo
         if len(data) > 32768:
             raise ValueError("Oversized checkpoint")
         saved = json.loads(data)
+        # Continue pre-grid-response CLI checkpoints with their original gradient convention.
+        if "dft_grid_response" not in saved["identity"]:
+            identity.pop("dft_grid_response", None)
         if saved["identity"] != identity:
             raise ValueError("Checkpoint does not match the input, settings or engine versions")
         positions = saved["positions_angstrom"]
@@ -89,7 +93,9 @@ def optimize(request: dict, directory: Path, fmax: float, steps: int, resume: bo
 
         def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
             super().calculate(atoms, properties, system_changes)
-            energy, gradient, _, _ = evaluate(at_geometry(self.atoms.positions.tolist()), lambda _: None)
+            energy, gradient, _, _ = evaluate(
+                at_geometry(self.atoms.positions.tolist()), lambda _: None,
+                grid_response=identity.get("dft_grid_response"))
             self.results = {
                 "energy": energy * units.Hartree,
                 "forces": -gradient * units.Hartree / units.Bohr,

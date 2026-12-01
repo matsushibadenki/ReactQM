@@ -9,6 +9,9 @@ import sys
 import tempfile
 import time
 
+import h5py
+import numpy as np
+
 from history_restore import (
     ROOT, PROBE, SUITES, build_probes, corrupt, fixture_workspaces, mutation_targets, parse_suite, run,
 )
@@ -39,6 +42,35 @@ def save_failure(workspace, job_id, name, outcome, ax, pid, error):
     print(f"macOS history UI failure saved to {report}", file=sys.stderr, flush=True)
 
 
+def check_captured_neb_images(directory, name, positions):
+    from PIL import Image
+    from scipy.ndimage import label
+
+    # The selected H is the large gold sphere in the test window. Scrolling moves it
+    # vertically, so compare horizontal positions for this fixed-camera, linear path.
+    centers = {}
+    for step, number in enumerate((1, 5, 3, 2, 4, 1, 3)):
+        with Image.open(Path(directory) / f"{name}-{step}-{number}.png") as screenshot:
+            red, green, blue = np.asarray(screenshot.convert("RGB"), dtype=np.int16).transpose(2, 0, 1)
+        regions, count = label((red > 100) & (red > green + 11) & (green > blue + 30))
+        assert count, f"No highlighted atom in {name} image {number}"
+        sizes = np.bincount(regions.ravel())[1:]
+        largest = int(sizes.argmax())
+        assert sizes[largest] > 50, (name, number, sizes[largest])
+        x = np.nonzero(regions == largest + 1)[1].mean()
+        if number in centers:
+            assert abs(centers[number] - x) < 2, (name, number, centers[number], x)
+        centers[number] = x
+
+    # The five HDF5 frames have distinct positions along z, which projects onto
+    # the screen's x axis at the default oblique camera angle.
+    order = np.argsort(positions[:, 1, 2])
+    steps = np.diff([centers[int(index) + 1] for index in order])
+    assert np.all(steps > 2) or np.all(steps < -2), (name, centers)
+    print(f"{name} selected H, screen x in image order: " +
+          ", ".join(f"{centers[n]:.1f}" for n in range(1, 6)) + " px", flush=True)
+
+
 def check_case(workspace, job_id, name, energy, outcome, ax):
     executable = PROBE.parents[1] / "reactqm"
     env = {**os.environ, "REACTQM_DATA_DIR": str(workspace)}
@@ -46,8 +78,26 @@ def check_case(workspace, job_id, name, energy, outcome, ax):
         app = subprocess.Popen([executable], cwd=ROOT, env=env, stdout=log, stderr=log)
         try:
             with (workspace / "automation.log").open("wb") as log:
+                mode = "valid" if outcome == "valid" else "invalid"
+                expected_labels = []
+                if mode == "valid":
+                    result = json.loads((workspace / "jobs" / job_id / "result.json").read_bytes())
+                    if result.get("neb"):
+                        mode = "neb"
+                        with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
+                            # Atom 2 is the transferring H in both real core fixtures.
+                            frames = [{"position": xyz.tolist(), "energy": float(energy), "force": float(force)}
+                                      for xyz, energy, force in zip(h5["neb/positions"][:, 1],
+                                          h5["neb/energies"][:], np.linalg.norm(h5["neb/forces"][:], axis=2).max(axis=1),
+                                          strict=True)]
+                        expected_labels.append(json.dumps(frames))
+                    if report := result.get("vibrations"):
+                        mode = "vibrations"
+                        if "ir_intensities_km_mol" in report and report["frequencies_cm1"][0] > 0:
+                            intensity = f'{report["ir_intensities_km_mol"][0]:,.3f}'.rstrip("0").rstrip(".")
+                            expected_labels.append(f"IR強度 · {intensity} km/mol")
                 automation = subprocess.run(
-                    [ax, str(app.pid), "valid" if outcome == "valid" else "invalid", name],
+                    [ax, str(app.pid), mode, name, *expected_labels],
                     cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=150,
                 )
             print((workspace / "automation.log").read_text(errors="replace"), end="", flush=True)
@@ -63,6 +113,14 @@ def check_case(workspace, job_id, name, energy, outcome, ax):
                 result = project["calculation"]
                 assert status == ("succeeded", None) and result["job_id"] == job_id
                 assert result["energy_hartree"] == energy
+                if result.get("neb"):
+                    # The UI left the middle image selected when saving the project.
+                    with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
+                        saved_positions = [atom["position_angstrom"] for atom in project["document"]["atoms"]]
+                        positions = h5["neb/positions"][:]
+                        np.testing.assert_array_equal(saved_positions, positions[0])
+                    if directory := os.environ.get("REACTQM_NEB_CAPTURE_DIR"):
+                        check_captured_neb_images(directory, name, positions)
             else:
                 assert status == ("corrupt", "artifact_invalid")
                 assert project["document"]["name"] == "H₂O" and project.get("calculation") is None
@@ -91,6 +149,7 @@ def repeat_count(text):
 
 def configure(parser):
     parser.add_argument("--repeat", type=repeat_count, default=1, help="Repeat the complete selected suite")
+    parser.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")
     parser.add_argument("--mace-reference-only", action="store_true", help="Only run MACE DFT reference results")
 
 
@@ -98,6 +157,8 @@ def main():
     if sys.platform != "darwin":
         raise SystemExit("This suite requires a logged-in macOS desktop")
     args = parse_suite(__doc__, configure, allow_all=True)
+    if args.neb_only and args.suite != "core":
+        raise SystemExit("--neb-only requires the core suite")
     if args.mace_reference_only and args.suite != "mace":
         raise SystemExit("--mace-reference-only requires the mace suite")
     build_probes(args.suite)
@@ -110,7 +171,7 @@ def main():
         suites = tuple(SUITES) if args.suite == "all" else (args.suite,)
         workspaces = []
         for suite in suites:
-            for source, label in fixture_workspaces(suite):
+            for source, label in fixture_workspaces(suite, neb_only=args.neb_only):
                 # Preserve a sealed source after the fixture generator cleans up its workspace.
                 saved = root / f"fixture-{len(workspaces)}"
                 backup_workspace(source, saved)
@@ -134,6 +195,8 @@ def check_workspaces(workspaces, root, ax, reference_only=False):
             selected += 1
             dataset, report = mutation_targets(result)
             mutations = ["report" if report else "unit"]
+            if result.get("optimization", {}).get("gradient_sha256"):
+                mutations.append("gradient_direction")
             if label == "core" and name == "hf":
                 mutations += ["shape", "value", "nonfinite"]
             for outcome in ("valid", *mutations):
