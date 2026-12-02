@@ -96,7 +96,7 @@ struct PathImage: Decodable {
 }
 
 // Optional visual evidence. Capture only the app window owned by this test process.
-func capturePathWindow(_ root: AXUIElement, directory: String, filename: String) throws {
+func capturePathWindow(_ root: AXUIElement, directory: String, filename: String, target: AXUIElement? = nil) throws {
     var pid: pid_t = 0
     AXUIElementGetPid(root, &pid)
     guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
@@ -105,8 +105,8 @@ func capturePathWindow(_ root: AXUIElement, directory: String, filename: String)
           let id = window[kCGWindowNumber as String] as? UInt32 else {
         throw CheckFailure.timeout("find app window to capture")
     }
-    if let viewport = find(root, role: "AXGroup", label: "分子の3D表示") {
-        AXUIElementPerformAction(viewport, "AXScrollToVisible" as CFString)
+    if let visible = target ?? find(root, role: "AXGroup", label: "分子の3D表示") {
+        AXUIElementPerformAction(visible, "AXScrollToVisible" as CFString)
     }
     let folder = URL(fileURLWithPath: directory, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -172,9 +172,242 @@ func checkPathImages(_ root: AXUIElement, name: String, expected: String) throws
     }
 }
 
+struct SaddleEvidence: Decodable {
+    struct Branch: Decodable {
+        let converged: Bool
+        let match: String?
+        let reactant_rmsd_angstrom, product_rmsd_angstrom: Double
+    }
+    let positions: [[Double]]
+    let frequencies: [Double]
+    let branches: [Branch]
+}
+
+func checkSaddle(_ root: AXUIElement, expected: String) throws {
+    let data = try JSONDecoder().decode(SaddleEvidence.self, from: Data(expected.utf8))
+    let imaginary = data.frequencies.filter { $0 < -20 }
+    let matched = Set(data.branches.filter(\.converged).compactMap(\.match))
+    let confirmed = imaginary.count == 1 && matched == ["reactant", "product"]
+    try waitFor("TS verification and imaginary frequencies") {
+        guard let count = find(root, role: "AXGroup", label: "−20 cm⁻¹未満の虚振動") else { return false }
+        return find(count, role: "AXStaticText", label: "−20 cm⁻¹未満の虚振動 \(imaginary.count)") != nil
+        && find(root, role: "AXStaticText", label: confirmed ? "虚振動1つ・両端点との接続を確認" : "遷移状態の接続は未確認") != nil
+        && imaginary.allSatisfy { find(root, role: "AXStaticText", label: String(format: "%.1f cm⁻¹", $0)) != nil }
+    }
+    for (index, branch) in data.branches.enumerated() {
+        let direction = index == 0 ? "IRC 正方向" : "IRC 逆方向"
+        let endpoint = !branch.converged ? "IRC未収束" : branch.match == "reactant" ? "反応物" : branch.match == "product" ? "生成物" : "端点不一致"
+        let distance = branch.match == nil ? "—" : String(format: "%.3f", branch.match == "reactant" ? branch.reactant_rmsd_angstrom : branch.product_rmsd_angstrom)
+        try waitFor("IRC direction, endpoint and aligned RMSD: " + direction) {
+            var row = find(root, role: "AXStaticText", label: direction)
+            while let item = row, attribute(item, "AXRole") as? String != "AXRow" {
+                row = attribute(item, "AXParent").map { $0 as! AXUIElement }
+            }
+            guard let row else { return false }
+            return find(row, role: "AXStaticText", label: endpoint) != nil && find(row, role: "AXStaticText", label: distance) != nil
+        }
+    }
+    if let directory = ProcessInfo.processInfo.environment["REACTQM_TS_CAPTURE_DIR"] {
+        try capturePathWindow(root, directory: directory, filename: "saddle.png")
+    }
+    for position in data.positions {
+        try pressElement(root, label: "次の原子を選択（Enter）")
+        let label = position.map { String(format: "%.3f", $0 == 0 ? 0 : $0) }.joined(separator: ", ") + " Å"
+        try waitFor("wgpu saddle atom " + label) { find(root, role: "AXStaticText", label: label) != nil }
+    }
+}
+
+struct MinimumEvidence: Decodable {
+    let positions: [[Double]]
+    let frequencies: [Double]
+    let model, medium: String
+    let force: Double
+    let minimum: Bool
+}
+
+func checkSolutionMinimum(_ root: AXUIElement, expected: String) throws {
+    let data = try JSONDecoder().decode(MinimumEvidence.self, from: Data(expected.utf8))
+    guard let lowest = data.frequencies.min() else { throw CheckFailure.invalidArguments }
+    let medium = data.medium == "water" ? "水" : "アセトニトリル"
+    let digits = data.force == 0 ? 2 : max(0, 2 - Int(floor(log10(data.force))))
+    try waitFor("PCM solvent, stationary point and force") {
+        find(root, role: "AXHeading", label: data.model + " · " + medium) != nil
+            && find(root, role: "AXStaticText", label: data.minimum ? "極小を確認" : "極小未確認") != nil
+            && find(root, role: "AXStaticText", label: String(format: "%.1f cm⁻¹", lowest)) != nil
+            && find(root, role: "AXStaticText", label: String(format: "%.*f eV/Å", digits, data.force)) != nil
+    }
+    try pressElement(root, label: "振動数 (cm⁻¹) · " + String(data.frequencies.count), role: "AXDisclosureTriangle")
+    try waitFor("all signed solution frequencies") {
+        data.frequencies.allSatisfy { find(root, role: "AXStaticText", label: String(format: "%.2f", $0)) != nil }
+    }
+    for position in data.positions {
+        try pressElement(root, label: "次の原子を選択（Enter）")
+        let xyz = position.map { String(format: "%.3f", $0 == 0 ? 0 : $0) }.joined(separator: ", ") + " Å"
+        try waitFor("optimized PCM atom " + xyz) { find(root, role: "AXStaticText", label: xyz) != nil }
+    }
+    if let directory = ProcessInfo.processInfo.environment["REACTQM_SOLUTION_CAPTURE_DIR"] {
+        try capturePathWindow(root, directory: directory, filename: "\(data.model)-\(data.medium)-\(data.minimum).png")
+    }
+}
+
+func rowCells(_ root: AXUIElement, label: String) -> [AXUIElement] {
+    var row = find(root, role: "AXStaticText", label: label)
+    while let item = row, attribute(item, "AXRole") as? String != "AXRow" {
+        row = attribute(item, "AXParent").map { $0 as! AXUIElement }
+    }
+    guard let row else { return [] }
+    return attribute(row, "AXChildren") as? [AXUIElement] ?? []
+}
+
+func tableRowMatches(_ root: AXUIElement, label: String, cells expected: [String]) -> Bool {
+    let cells = rowCells(root, label: label)
+    return cells.count == expected.count + 1 && zip(cells.dropFirst(), expected).allSatisfy { cell, value in
+        find(cell, role: "AXStaticText", label: value) != nil
+    }
+}
+
+struct RateEvidence: Decodable {
+    let selection, conditions: String
+    let rows: [String: [[String]]]
+}
+
+func checkRates(_ args: [String]) throws {
+    guard args.count == 5, let pid = pid_t(args[1]) else { throw CheckFailure.invalidArguments }
+    let expected = try JSONDecoder().decode([RateEvidence].self, from: Data(args[4].utf8))
+    let root = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(root, 1)
+    NSRunningApplication(processIdentifier: pid)?.activate()
+    for item in expected {
+        try pressElement(root, label: item.selection, role: "AXCheckBox")
+    }
+    try pressElement(root, label: "速度定数を比較 · \(expected.count)/2")
+    if args[3] == "corrupt" {
+        try waitFor("failed rate comparison and updated history", timeout: 90) {
+            find(root, role: "AXStaticText", label: "選択した計算結果の検証に失敗したため、比較を中止しました。") != nil
+                && find(root, role: "AXStaticText", label: "破損") != nil
+                && find(root, role: "AXTable", label: expected[0].conditions) == nil
+        }
+        return
+    }
+    let verdict = args[3] == "partial" ? "元の遷移状態・対応する構造・電子状態の条件のいずれかが異なります。"
+        : "元の遷移状態・対応する構造・電子状態の条件が一致しています。"
+    try waitFor("Eyring comparison verdict", timeout: 90) {
+        find(root, role: "AXStaticText", label: verdict) != nil
+    }
+    for item in expected {
+        try waitFor(item.conditions) {
+            guard let table = find(root, role: "AXTable", label: item.conditions),
+                  tableRowMatches(table, label: "k (s⁻¹)", cells: ["反応物 → TS", "生成物 → TS"]) else { return false }
+            return item.rows.allSatisfy { label, values in
+                let cells = rowCells(table, label: label)
+                return cells.count == 3 && zip(cells.dropFirst(), values).allSatisfy { cell, texts in
+                    texts.allSatisfy { find(cell, role: "AXStaticText", label: $0) != nil }
+                }
+            }
+        }
+    }
+    if let directory = ProcessInfo.processInfo.environment["REACTQM_RATES_CAPTURE_DIR"] {
+        try capturePathWindow(root, directory: directory, filename: "rates-\(args[3]).png",
+                              target: find(root, role: "AXTable", label: expected[0].conditions))
+    }
+}
+
+struct ThermalEvidence: Decodable {
+    let temperature: Double
+    let state: String
+    let quasi: Bool
+    let model, medium: String?
+    let missing: [String]
+    let rows: [String: [Double?]]
+}
+
+func checkThermal(_ root: AXUIElement, expected: String) throws {
+    let data = try JSONDecoder().decode(ThermalEvidence.self, from: Data(expected.utf8))
+    let temperature = String(format: "%g", data.temperature)
+    let conditions = temperature + " K · " + (data.state == "molar" ? "1 M" : "1 atm")
+        + " · " + (data.quasi ? "Grimme quasi-RRHO · 100 cm⁻¹" : "RRHO")
+    let roles = ["reactant": "反応物", "product": "生成物", "saddle": "遷移状態"]
+    let missing = "補正未算出 · " + data.missing.compactMap { roles[$0] }.joined(separator: " / ")
+    let solvent = (data.model ?? "") + " · " + (data.medium == "water" ? "水" : "アセトニトリル")
+    let labels = ["zpe": "ゼロ点補正後の障壁 · 気相", "gas": "自由エネルギー障壁 · 気相", "pcm": "自由エネルギー障壁 · " + solvent]
+    try waitFor("thermal conditions " + conditions) {
+        find(root, role: "AXStaticText", label: conditions) != nil
+    }
+    try waitFor("thermal barrier column order") {
+        tableRowMatches(root, label: "kJ/mol", cells: ["反応物 → TS", "生成物 → TS"])
+    }
+    if !data.missing.isEmpty {
+        try waitFor(missing) { find(root, role: "AXStaticText", label: missing) != nil }
+    }
+    for (kind, values) in data.rows {
+        try waitFor("thermal barrier row " + kind) {
+            tableRowMatches(root, label: labels[kind]!, cells: values.map { $0.map { String(format: "%.2f", $0) } ?? "—" })
+        }
+    }
+    if let directory = ProcessInfo.processInfo.environment["REACTQM_THERMAL_CAPTURE_DIR"] {
+        try capturePathWindow(root, directory: directory, filename: "thermal-\(temperature)-\(data.state)-\(data.quasi).png")
+    }
+}
+
+struct SolutionPathEvidence: Decodable {
+    struct Branch: Decodable {
+        let length: Int
+        let match: String
+        let hydrogen: [[Double]]
+    }
+    let gas, solution: [Double]
+    let branches: [Branch]
+}
+
+func checkSolutionIrc(_ root: AXUIElement, expected: String) throws {
+    let path = try JSONDecoder().decode(SolutionPathEvidence.self, from: Data(expected.utf8))
+    for (name, barriers) in [("気相（保存済みCI-NEB端点）", path.gas), ("C-PCM · 水", path.solution)] {
+        try waitFor("electronic barriers " + name) {
+            tableRowMatches(root, label: name, cells: barriers.map { String(format: "%.2f", $0) })
+        }
+    }
+    try waitFor("first solvent IRC frame from the renderer", timeout: 40) {
+        find(root, role: "AXStaticText", label: "IRC 正方向 · 1/\(path.branches[0].length)") != nil
+    }
+    for (i, symbol) in ["C", "N", "H"].enumerated() {
+        try pressElement(root, label: "次の原子を選択（Enter）")
+        try waitFor("select PCM atom " + symbol) {
+            find(root, role: "AXStaticText", label: "\(symbol) · 原子 \(i + 1)") != nil
+        }
+    }
+    for i in [0, 1, 0] {
+        let branch = path.branches[i]
+        let direction = i == 0 ? "IRC 正方向" : "IRC 逆方向"
+        let button = direction + " → " + (branch.match == "reactant" ? "反応物" : "生成物")
+        try waitFor("select " + button) {
+            for role in ["AXToggleButton", "AXButton", "AXCheckBox"] {
+                if let element = find(root, role: role, label: button) {
+                    return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+                }
+            }
+            return false
+        }
+        for (j, frame) in [1, 2, branch.length].enumerated() {
+            if j == 1 {
+                try pressElement(root, label: "次のIRCフレーム")
+            } else if j == 2 {
+                try pressElement(root, label: "IRC終点")
+            }
+            let xyz = branch.hydrogen[j].map { String(format: "%.3f", $0 == 0 ? 0 : $0) }.joined(separator: ", ") + " Å"
+            try waitFor("IRC frame and rendered H " + xyz) {
+                find(root, role: "AXStaticText", label: "\(direction) · \(frame)/\(branch.length)") != nil
+                    && find(root, role: "AXStaticText", label: xyz) != nil
+            }
+        }
+        if let directory = ProcessInfo.processInfo.environment["REACTQM_IRC_CAPTURE_DIR"] {
+            try capturePathWindow(root, directory: directory, filename: "solution-irc-\(i).png")
+        }
+    }
+}
+
 func check() throws {
     let args = CommandLine.arguments
-    guard (4...5).contains(args.count), let pid = pid_t(args[1]), ["valid", "invalid", "vibrations", "neb"].contains(args[2]) else {
+    guard (4...5).contains(args.count), let pid = pid_t(args[1]), ["valid", "invalid", "vibrations", "neb", "transition", "solution-irc", "solution", "thermal"].contains(args[2]) else {
         throw CheckFailure.invalidArguments
     }
     let root = AXUIElementCreateApplication(pid)
@@ -209,6 +442,22 @@ func check() throws {
                 && find(root, role: "AXStaticText", label: "結果なし") != nil
         }
     }
+    if args[2] == "thermal" {
+        guard args.count == 5 else { throw CheckFailure.invalidArguments }
+        try checkThermal(root, expected: args[4])
+    }
+    if args[2] == "solution" {
+        guard args.count == 5 else { throw CheckFailure.invalidArguments }
+        try checkSolutionMinimum(root, expected: args[4])
+    }
+    if args[2] == "solution-irc" {
+        guard args.count == 5 else { throw CheckFailure.invalidArguments }
+        try checkSolutionIrc(root, expected: args[4])
+    }
+    if args[2] == "transition" {
+        guard args.count == 5 else { throw CheckFailure.invalidArguments }
+        try checkSaddle(root, expected: args[4])
+    }
     if args[2] == "neb" {
         guard args.count == 5 else { throw CheckFailure.invalidArguments }
         try checkPathImages(root, name: args[3], expected: args[4])
@@ -240,7 +489,10 @@ do {
        let pid = pid_t(CommandLine.arguments[1]) {
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 1)
+        setlinebuf(stdout)
         dumpWindow(root)
+    } else if CommandLine.arguments.count > 2, CommandLine.arguments[2] == "rates" {
+        try checkRates(CommandLine.arguments)
     } else if CommandLine.arguments.count > 2, ["barriers", "invalid-barriers"].contains(CommandLine.arguments[2]) {
         try checkBarriers(CommandLine.arguments)
     } else {

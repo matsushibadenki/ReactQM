@@ -50,6 +50,26 @@ pub struct Input {
     pub product: Vec<[f64; 3]>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conditions {
+    pub temperature_kelvin: f64,
+    pub standard_state: StandardState,
+    pub solvent: Option<Solvent>,
+    pub quasi_rrho: bool,
+}
+
+impl From<&Input> for Conditions {
+    fn from(input: &Input) -> Self {
+        Self {
+            temperature_kelvin: input.temperature_kelvin,
+            standard_state: input.standard_state,
+            solvent: input.solvent,
+            quasi_rrho: input.quasi_rrho,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Corrections {

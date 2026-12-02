@@ -1,9 +1,16 @@
 import { useState } from 'react';
 import { messages, type Locale } from './i18n';
+import { solventLabel, type Solvent } from './Solution';
 
 type StandardState = 'atmosphere' | 'molar';
-type Solvent = { model: 'c_pcm' | 'ief_pcm'; medium: 'water' | 'acetonitrile' };
-type ThermalConditions = { temperatureKelvin: number; standardState: StandardState; solvent: Solvent | null; quasiRrho: boolean };
+
+export type ThermalConditions = { temperatureKelvin: number; standardState: StandardState; solvent: Solvent | null; quasiRrho: boolean };
+
+export function thermalConditionLabel(conditions: ThermalConditions, locale: Locale) {
+  return [conditions.temperatureKelvin + ' K', conditions.standardState === 'molar' ? '1 M' : '1 atm',
+    conditions.solvent ? solventLabel(conditions.solvent, locale) : messages[locale].solventGas,
+    conditions.quasiRrho ? 'Grimme quasi-RRHO' : 'RRHO'].join(' · ');
+}
 
 type Species = {
   electronic_hartree: number;
@@ -70,31 +77,33 @@ function barrier(saddle: Species, endpoint: Species, kind: 'zpe' | 'gibbs' | 'so
 
 export function Thermochemistry({ report, locale }: { report: ThermalReport; locale: Locale }) {
   const t = messages[locale];
-  return <section className="thermal-results">
-    <strong>{t.thermalTitle} · {report.temperature_kelvin} K</strong>
-    <p>{report.quasi_rrho ? 'Grimme quasi-RRHO · 100 cm⁻¹' : 'RRHO'} · {report.standard_state === 'molar' ? '1 M' : '1 atm'}
-      {report.solvent ? ` · ${report.solvent.model === 'c_pcm' ? 'C-PCM' : 'IEF-PCM'} / ${report.solvent.medium === 'water' ? t.solventWater : t.solventAcetonitrile}` : ''}
-    </p>
-    <table>
-      <thead><tr><th scope="col">kJ/mol</th><th scope="col">{t.barrierForward}</th><th scope="col">{t.barrierReverse}</th></tr></thead>
+  const species = ['reactant', 'product', 'saddle'] as const;
+  const label = (key: typeof species[number]) => key === 'saddle' ? t.transitionJob : t[key];
+  const missing = species.filter(key => !report[key].corrections);
+  const conditions = [report.temperature_kelvin + ' K', report.standard_state === 'molar' ? '1 M' : '1 atm',
+    report.quasi_rrho ? 'Grimme quasi-RRHO · 100 cm⁻¹' : 'RRHO'].join(' · ');
+  return <div className="transition-result thermal-results" role="region" aria-label={t.thermalTitle}>
+    <div className="ts-heading"><h3>{t.thermalTitle}</h3></div>
+    <p className="thermal-conditions">{conditions}</p>
+    <table aria-label={t.thermalTitle}>
+      <thead><tr><th scope="col">kJ/mol</th><th scope="col">{t.reactant} → TS</th><th scope="col">{t.product} → TS</th></tr></thead>
       <tbody>
-        <tr><th scope="row">{t.thermalZpe}</th><td>{barrier(report.saddle, report.reactant, 'zpe')}</td><td>{barrier(report.saddle, report.product, 'zpe')}</td></tr>
+        <tr><th scope="row">{t.thermalZpe} · {t.solventGas}</th><td>{barrier(report.saddle, report.reactant, 'zpe')}</td><td>{barrier(report.saddle, report.product, 'zpe')}</td></tr>
         <tr><th scope="row">{t.thermalGibbs} · {t.solventGas}</th><td>{barrier(report.saddle, report.reactant, 'gibbs')}</td><td>{barrier(report.saddle, report.product, 'gibbs')}</td></tr>
-        {report.solvent ? <tr><th scope="row">{t.thermalGibbs} · {t.solventSolution}</th><td>{barrier(report.saddle, report.reactant, 'solvent')}</td><td>{barrier(report.saddle, report.product, 'solvent')}</td></tr> : null}
+        {report.solvent && <tr><th scope="row">{t.thermalGibbs} · {solventLabel(report.solvent, locale)}</th><td>{barrier(report.saddle, report.reactant, 'solvent')}</td><td>{barrier(report.saddle, report.product, 'solvent')}</td></tr>}
       </tbody>
     </table>
-    {(!report.reactant.corrections || !report.product.corrections || !report.saddle.corrections) && <p role="status">{t.thermalInvalidModes}</p>}
-    {report.solvent ? <small>{t.solventApproximation}</small> : null}
-    {report.standard_shift_hartree !== undefined ? <small className="thermal-standard-shift">
-      {t.solventStandardShift} {(report.standard_shift_hartree * hartreeToKjMol).toFixed(3)} kJ/mol
-    </small> : null}
-    <details><summary>{t.frequencies}</summary>
-      {(['reactant', 'product', 'saddle'] as const).map(key => <div key={key}>
-        <strong>{key === 'saddle' ? t.transitionJob : t[key]}</strong>
+    {missing.length > 0 && <p className="ts-verdict" role="status">{[t.thermalMissing, missing.map(label).join(' / ')].join(' · ')}</p>}
+    <details><summary>{t.transitionDiagnostics}</summary>
+      {report.solvent && <p>{t.solventApproximation}</p>}
+      {report.standard_shift_hartree !== undefined && <p>{t.solventStandardShift} {(report.standard_shift_hartree * hartreeToKjMol).toFixed(3)} kJ/mol</p>}
+      {missing.length > 0 && <p>{t.thermalInvalidModes}</p>}
+      {species.map(key => <div key={key}>
+        <strong>{label(key)}</strong>
         <p>{report[key].frequencies_cm1.map(value => value.toFixed(1)).join(' / ')} cm⁻¹</p>
         <p>{t.maximumForce} {report[key].max_force_ev_per_angstrom.toPrecision(3)} eV/Å</p>
       </div>)}
       <code>{report.source_job}</code>
     </details>
-  </section>;
+  </div>;
 }

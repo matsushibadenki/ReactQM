@@ -175,6 +175,14 @@ def desktop(workspace, ci, ts):
     run("swiftc", "-module-cache-path", root / "swift-cache", ROOT / "worker/validation/history_restore_ax.swift", "-o", ax)
     output = subprocess.check_output([PROBE, "barriers", workspace, ci, ts])
     row = json.loads(output)["rows"][1]
+    # Isolate the TS history row for the shared restore-and-save UI regression.
+    from history_restore_ui import check_case
+    restored = root / "saddle-restore"
+    backup_workspace(workspace, restored)
+    with sqlite3.connect(restored / "jobs.sqlite3") as db:
+        db.execute("DELETE FROM jobs WHERE id != ?", (ts,))
+    result = json.loads((restored / "jobs" / ts / "result.json").read_bytes())
+    check_case(restored, ts, "H3 exchange", result["energy_hartree"], "valid", ax)
     for mode in ("barriers", "invalid-barriers"):
         dest = root / mode
         backup_workspace(workspace, dest)

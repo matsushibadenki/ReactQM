@@ -1,5 +1,7 @@
 """Exercise desktop history restoration through the native macOS window."""
+from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +15,7 @@ import h5py
 import numpy as np
 
 from history_restore import (
-    ROOT, PROBE, SUITES, build_probes, corrupt, fixture_workspaces, mutation_targets, parse_suite, run,
+    ROOT, PROBE, SUITES, build_probes, corrupt, fixture_workspaces, mutation_targets, parse_suite, run, thermal_mutations,
 )
 from reactqm_worker.workspace_backup import backup_workspace
 
@@ -71,59 +73,60 @@ def check_captured_neb_images(directory, name, positions):
           ", ".join(f"{centers[n]:.1f}" for n in range(1, 6)) + " px", flush=True)
 
 
-def check_case(workspace, job_id, name, energy, outcome, ax):
+def solution_path_evidence(directory):
+    inputs = json.loads((directory / "input.json").read_bytes())["solution_path"]
+    with h5py.File(directory / "result.h5") as h5:
+        path = h5["solution_path"]
+        meta = json.loads(path.attrs["report_json"])
+        gas = np.array(inputs["baseline"]["energies_hartree"])
+        gas_barriers = (gas[2] - gas[:2]) * 2625.499639
+        branches = []
+        for name, branch in zip(("forward", "reverse"), meta["saddle"]["branches"], strict=True):
+            frames = path[f"saddle/irc_{name}"]
+            branches.append({"length": len(frames), "match": branch["match"],
+                             "hydrogen": frames[[0, 1, len(frames) - 1], -1].tolist()})
+        return {"gas": gas_barriers.tolist(),
+                "solution": [meta["electronic_barriers_kj_mol"][d] for d in ("forward", "reverse")],
+                "branches": branches}
+
+
+def thermal_evidence(directory):
+    from pyscf.data import nist
+
+    with h5py.File(directory / "result.h5") as h5:
+        group = h5["thermochemistry"]
+        meta = group.attrs
+        totals = {}
+        missing = []
+        for role in ("reactant", "product", "saddle"):
+            attrs = group[role].attrs
+            if "gibbs_hartree" not in attrs:
+                missing.append(role)
+                totals[role] = {}
+                continue
+            total = {"zpe": attrs["electronic_hartree"] + attrs["zpe_hartree"], "gas": attrs["gibbs_hartree"]}
+            if "pcm_model" in meta:
+                total["pcm"] = attrs["solvated_electronic_hartree"] + (total["gas"] - attrs["electronic_hartree"])
+            totals[role] = total
+        rows = {}
+        for kind in ("zpe", "gas", *(["pcm"] if "pcm_model" in meta else [])):
+            rows[kind] = [
+                (totals["saddle"][kind] - totals[side][kind]) * nist.HARTREE2J * nist.AVOGADRO / 1000
+                if kind in totals["saddle"] and kind in totals[side] else None for side in ("reactant", "product")
+            ]
+        return {"temperature": meta["temperature_kelvin"], "state": meta.get("standard_state", "atmosphere"),
+                "quasi": "entropy_model" in meta, "model": meta.get("pcm_model"), "medium": meta.get("pcm_solvent"),
+                "missing": missing, "rows": rows}
+
+
+@contextmanager
+def desktop_session(workspace, job_id, name, outcome, ax):
     executable = PROBE.parents[1] / "reactqm"
     env = {**os.environ, "REACTQM_DATA_DIR": str(workspace)}
     with (workspace / "desktop.log").open("wb") as log:
         app = subprocess.Popen([executable], cwd=ROOT, env=env, stdout=log, stderr=log)
         try:
-            with (workspace / "automation.log").open("wb") as log:
-                mode = "valid" if outcome == "valid" else "invalid"
-                expected_labels = []
-                if mode == "valid":
-                    result = json.loads((workspace / "jobs" / job_id / "result.json").read_bytes())
-                    if result.get("neb"):
-                        mode = "neb"
-                        with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
-                            # Atom 2 is the transferring H in both real core fixtures.
-                            frames = [{"position": xyz.tolist(), "energy": float(energy), "force": float(force)}
-                                      for xyz, energy, force in zip(h5["neb/positions"][:, 1],
-                                          h5["neb/energies"][:], np.linalg.norm(h5["neb/forces"][:], axis=2).max(axis=1),
-                                          strict=True)]
-                        expected_labels.append(json.dumps(frames))
-                    if report := result.get("vibrations"):
-                        mode = "vibrations"
-                        if "ir_intensities_km_mol" in report and report["frequencies_cm1"][0] > 0:
-                            intensity = f'{report["ir_intensities_km_mol"][0]:,.3f}'.rstrip("0").rstrip(".")
-                            expected_labels.append(f"IR強度 · {intensity} km/mol")
-                automation = subprocess.run(
-                    [ax, str(app.pid), mode, name, *expected_labels],
-                    cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=150,
-                )
-            print((workspace / "automation.log").read_text(errors="replace"), end="", flush=True)
-            automation.check_returncode()
-            deadline = time.monotonic() + 10
-            saved = workspace / "workspace.json"
-            while not saved.exists() and time.monotonic() < deadline:
-                time.sleep(.1)
-            project = json.loads(saved.read_bytes())["project"]
-            with sqlite3.connect(workspace / "jobs.sqlite3") as db:
-                status = db.execute("SELECT status,error FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if outcome == "valid":
-                result = project["calculation"]
-                assert status == ("succeeded", None) and result["job_id"] == job_id
-                assert result["energy_hartree"] == energy
-                if result.get("neb"):
-                    # The UI left the middle image selected when saving the project.
-                    with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
-                        saved_positions = [atom["position_angstrom"] for atom in project["document"]["atoms"]]
-                        positions = h5["neb/positions"][:]
-                        np.testing.assert_array_equal(saved_positions, positions[0])
-                    if directory := os.environ.get("REACTQM_NEB_CAPTURE_DIR"):
-                        check_captured_neb_images(directory, name, positions)
-            else:
-                assert status == ("corrupt", "artifact_invalid")
-                assert project["document"]["name"] == "H₂O" and project.get("calculation") is None
+            yield app
         except Exception as error:
             try:
                 save_failure(workspace, job_id, name, outcome, ax, app.pid, error)
@@ -140,6 +143,142 @@ def check_case(workspace, job_id, name, energy, outcome, ax):
                     app.wait()
 
 
+
+def check_case(workspace, job_id, name, energy, outcome, ax):
+    with desktop_session(workspace, job_id, name, outcome, ax) as app:
+        with (workspace / "automation.log").open("wb") as log:
+            mode = "valid" if outcome == "valid" else "invalid"
+            expected_labels = []
+            if mode == "valid":
+                result = json.loads((workspace / "jobs" / job_id / "result.json").read_bytes())
+                if result.get("neb"):
+                    mode = "neb"
+                    with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
+                        # Atom 2 is the transferring H in both real core fixtures.
+                        frames = [{"position": xyz.tolist(), "energy": float(energy), "force": float(force)}
+                                  for xyz, energy, force in zip(h5["neb/positions"][:, 1],
+                                      h5["neb/energies"][:], np.linalg.norm(h5["neb/forces"][:], axis=2).max(axis=1),
+                                      strict=True)]
+                    expected_labels.append(json.dumps(frames))
+                if result.get("thermochemistry"):
+                    mode = "thermal"
+                    expected_labels.append(json.dumps(thermal_evidence(workspace / "jobs" / job_id)))
+                if result.get("solution"):
+                    mode = "solution"
+                    with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
+                        group = h5["solution"]
+                        meta = json.loads(group.attrs["report_json"])
+                        expected_labels.append(json.dumps({
+                            "positions": group["positions"][:].tolist(),
+                            "frequencies": group["frequencies"][:].tolist(),
+                            "model": meta["model"], "medium": meta["medium"],
+                            "force": meta["max_force_ev_per_angstrom"],
+                            "minimum": meta["minimum_confirmed"],
+                        }))
+                if result.get("solution_path"):
+                    mode = "solution-irc"
+                    expected_labels.append(json.dumps(solution_path_evidence(workspace / "jobs" / job_id)))
+                if result.get("transition"):
+                    mode = "transition"
+                    with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
+                        expected_labels.append(json.dumps({
+                            "positions": h5["coordinates"][:].tolist(),
+                            "frequencies": h5["transition/frequencies"][:].tolist(),
+                            "branches": json.loads(h5["transition"].attrs["branches_json"]),
+                        }))
+                if report := result.get("vibrations"):
+                    mode = "vibrations"
+                    if "ir_intensities_km_mol" in report and report["frequencies_cm1"][0] > 0:
+                        intensity = f'{report["ir_intensities_km_mol"][0]:,.3f}'.rstrip("0").rstrip(".")
+                        expected_labels.append(f"IR強度 · {intensity} km/mol")
+            automation = subprocess.run(
+                [ax, str(app.pid), mode, name, *expected_labels],
+                cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=150,
+            )
+        print((workspace / "automation.log").read_text(errors="replace"), end="", flush=True)
+        automation.check_returncode()
+        deadline = time.monotonic() + 10
+        saved = workspace / "workspace.json"
+        while not saved.exists() and time.monotonic() < deadline:
+            time.sleep(.1)
+        project = json.loads(saved.read_bytes())["project"]
+        with sqlite3.connect(workspace / "jobs.sqlite3") as db:
+            status = db.execute("SELECT status,error FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if outcome == "valid":
+            result = project["calculation"]
+            assert status == ("succeeded", None) and result["job_id"] == job_id
+            assert result["energy_hartree"] == energy
+            if result.get("solution"):
+                with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
+                    np.testing.assert_array_equal([a["position_angstrom"] for a in project["document"]["atoms"]],
+                                                  h5["solution/positions"][:])
+            if result.get("solution_path"):
+                with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
+                    np.testing.assert_array_equal([a["position_angstrom"] for a in project["document"]["atoms"]],
+                                                  h5["solution_path/saddle/positions"][:])
+            if result.get("neb"):
+                # The UI left the middle image selected when saving the project.
+                with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
+                    saved_positions = [atom["position_angstrom"] for atom in project["document"]["atoms"]]
+                    positions = h5["neb/positions"][:]
+                    np.testing.assert_array_equal(saved_positions, positions[0])
+                if directory := os.environ.get("REACTQM_NEB_CAPTURE_DIR"):
+                    check_captured_neb_images(directory, name, positions)
+        else:
+            assert status == ("corrupt", "artifact_invalid")
+            assert project["document"]["name"] == "H₂O" and project.get("calculation") is None
+
+
+def rate_evidence(source, job, name):
+    from scipy.constants import Boltzmann, Planck, R
+
+    data = thermal_evidence(source / "jobs" / job)
+    temp = data["temperature"]
+    medium = {"water": "水", "acetonitrile": "アセトニトリル"}.get(data["medium"])
+    solvent = f'{data["model"]} · {medium}' if medium else "気相"
+    conditions = " · ".join([f"{temp:g} K", "1 M" if data["state"] == "molar" else "1 atm",
+                             solvent, "Grimme quasi-RRHO" if data["quasi"] else "RRHO"])
+    rows = {}
+    for key, label in (("gas", "気相"), ("pcm", solvent)):
+        if key not in data["rows"]:
+            continue
+        cells = []
+        for barrier in data["rows"][key]:
+            if barrier is None:
+                cells.append(["—", "ΔG‡ 未算出"])
+            else:
+                k = Boltzmann * temp / Planck * math.exp(-1000 * barrier / (R * temp))
+                mantissa, power = f"{k:.2e}".split("e")
+                cells.append([f"{mantissa}e{int(power)}", f"ΔG‡ {barrier:.2f} kJ/mol"])
+        rows[label] = cells
+    return {"selection": f"速度比較に選択: {name} · {conditions} · {job[:8]}", "conditions": conditions, "rows": rows}
+
+
+def check_rate_comparisons(source, root, ax):
+    with sqlite3.connect(source / "jobs.sqlite3") as db:
+        jobs = db.execute("SELECT id,name FROM jobs WHERE status='succeeded' ORDER BY sequence").fetchall()
+    assert len(jobs) == 4
+    evidence = [rate_evidence(source, job, name) for job, name in jobs]
+    for case, indices in (("solvent", [0, 1]), ("temperature", [0, 2]), ("partial", [0, 3]), ("corrupt", [1])):
+        with tempfile.TemporaryDirectory(dir=root) as temporary:
+            workspace = Path(temporary) / "workspace"
+            backup_workspace(source, workspace)
+            job, name = jobs[indices[-1]]
+            if case == "corrupt":
+                receipt = corrupt(workspace / "jobs" / job, "thermochemistry/saddle/frequencies", None, "thermal_pcm")
+                with sqlite3.connect(workspace / "jobs.sqlite3") as db:
+                    db.execute("UPDATE jobs SET receipt_sha256=? WHERE id=?", (receipt, job))
+            with desktop_session(workspace, job, name, "rates-" + case, ax) as app:
+                with (workspace / "automation.log").open("wb") as output:
+                    subprocess.run([ax, str(app.pid), "rates", case, json.dumps([evidence[i] for i in indices])],
+                                   stdout=output, stderr=subprocess.STDOUT, check=True, timeout=180)
+                if case == "corrupt":
+                    with sqlite3.connect(workspace / "jobs.sqlite3") as db:
+                        assert db.execute("SELECT status,error FROM jobs WHERE id=?", (job,)).fetchone() == (
+                            "corrupt", "artifact_invalid")
+            print(f"macOS Eyring comparison: {case} passed", flush=True)
+
+
 def repeat_count(text):
     count = int(text)
     if not 1 <= count <= 100:
@@ -149,14 +288,23 @@ def repeat_count(text):
 
 def configure(parser):
     parser.add_argument("--repeat", type=repeat_count, default=1, help="Repeat the complete selected suite")
-    parser.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")
-    parser.add_argument("--mace-reference-only", action="store_true", help="Only run MACE DFT reference results")
+    filters = parser.add_mutually_exclusive_group()
+    filters.add_argument("--rates-only", action="store_true", help="Check history selection and Eyring comparisons")
+    filters.add_argument("--thermal-only", dest="only_probe", action="store_const", const="rate_probe", help="Check the real endpoint thermochemistry fixtures")
+    filters.add_argument("--solution-only", dest="only_probe", action="store_const", const="solution_probe", help="Check the standalone PCM optimization fixtures")
+    filters.add_argument("--solution-path-only", dest="only_probe", action="store_const", const="solution_path_probe", help="Generate and check the extended PCM path fixture")
+    filters.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")
+    filters.add_argument("--mace-reference-only", action="store_true", help="Only run MACE DFT reference results")
 
 
 def main():
     if sys.platform != "darwin":
         raise SystemExit("This suite requires a logged-in macOS desktop")
     args = parse_suite(__doc__, configure, allow_all=True)
+    if args.rates_only:
+        args.only_probe = "rate_probe"
+    if args.only_probe and args.suite != "extended":
+        raise SystemExit("The selected probe requires the extended suite")
     if args.neb_only and args.suite != "core":
         raise SystemExit("--neb-only requires the core suite")
     if args.mace_reference_only and args.suite != "mace":
@@ -171,14 +319,19 @@ def main():
         suites = tuple(SUITES) if args.suite == "all" else (args.suite,)
         workspaces = []
         for suite in suites:
-            for source, label in fixture_workspaces(suite, neb_only=args.neb_only):
+            for source, label in fixture_workspaces(suite, neb_only=args.neb_only, only_probe=args.only_probe):
                 # Preserve a sealed source after the fixture generator cleans up its workspace.
                 saved = root / f"fixture-{len(workspaces)}"
                 backup_workspace(source, saved)
                 workspaces.append((saved, label))
         for iteration in range(1, args.repeat + 1):
             print(f"macOS history UI sweep {iteration}/{args.repeat}: {args.suite}", flush=True)
-            check_workspaces(workspaces, root, ax, args.mace_reference_only)
+            if not args.rates_only:
+                check_workspaces(workspaces, root, ax, args.mace_reference_only)
+            if args.rates_only or not args.only_probe:
+                for source, label in workspaces:
+                    if label == "rate_probe":
+                        check_rate_comparisons(source, root, ax)
 
 
 def check_workspaces(workspaces, root, ax, reference_only=False):
@@ -195,6 +348,11 @@ def check_workspaces(workspaces, root, ax, reference_only=False):
             selected += 1
             dataset, report = mutation_targets(result)
             mutations = ["report" if report else "unit"]
+            mutations += thermal_mutations(result)
+            if result.get("solution"):
+                mutations += ["minimum_verdict", "hessian_value", "solution_position"]
+            if result.get("solution_path", {}).get("path_verified"):
+                mutations += ["solution_barrier", "solution_endpoint"]
             if result.get("optimization", {}).get("gradient_sha256"):
                 mutations.append("gradient_direction")
             if label == "core" and name == "hf":

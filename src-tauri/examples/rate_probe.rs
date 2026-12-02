@@ -18,8 +18,8 @@ fn main() -> Result<(), String> {
     )?;
     let fixture_id = uuid::Uuid::new_v4().to_string();
     let mut ids = Vec::new();
-    for (temperature_kelvin, standard_state, solvent) in [
-        (298.15, StandardState::Atmosphere, None),
+    for (temperature_kelvin, standard_state, solvent, displaced_product) in [
+        (298.15, StandardState::Atmosphere, None, false),
         (
             298.15,
             StandardState::Molar,
@@ -27,26 +27,35 @@ fn main() -> Result<(), String> {
                 model: SolventModel::CPcm,
                 medium: Medium::Water,
             }),
+            false,
         ),
-        (500.0, StandardState::Atmosphere, None),
+        (500.0, StandardState::Atmosphere, None, false),
+        (298.15, StandardState::Atmosphere, None, true),
     ] {
-        let mut request = JobRequest::new(document.clone(), 1)?;
+        let mut structure = document.clone();
+        let mut product = vec![
+            [0., 0., -0.00055220749],
+            [0., 0., 1.16973363427],
+            [0., 0., 2.18081857322],
+        ];
+        if displaced_product {
+            product[2][2] += 0.15;
+            structure.name = "HCN / HNC displaced product".into();
+        }
+        let mut request = JobRequest::new(structure, 1)?;
         request.thermochemistry = Some(Input {
+            // The displaced endpoint deliberately shares the source ID.
             source_job: fixture_id.clone(),
             temperature_kelvin,
             standard_state,
             solvent,
-            quasi_rrho: false,
+            quasi_rrho: displaced_product,
             reactant: vec![
                 [0., 0., 0.00230468417],
                 [0., 0., 1.15531220276],
                 [0., 0., -1.06761688693],
             ],
-            product: vec![
-                [0., 0., -0.00055220749],
-                [0., 0., 1.16973363427],
-                [0., 0., 2.18081857322],
-            ],
+            product,
         });
         store.enqueue(&request, None)?;
         store.set_queue_paused(false)?;
@@ -93,7 +102,18 @@ fn main() -> Result<(), String> {
             row["temperatureKelvin"], row["standardState"], observed[0], observed[1]
         );
     }
+    assert_eq!(
+        snapshot(&[ids[0].clone(), ids[3].clone()])?["comparable"],
+        false
+    );
+    let partial = snapshot(&ids[3..])?;
+    assert!(partial["rows"][0]["gas"]["forward"]["barrierKjMol"].is_number());
+    assert!(partial["rows"][0]["gas"]["reverse"].is_null());
     drop(store);
-    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    if std::env::var_os("REACTQM_KEEP_PROBE_WORKSPACE").is_some() {
+        println!("Workspace: {}", root.display());
+    } else {
+        std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    }
     Ok(())
 }

@@ -70,7 +70,7 @@ pub struct ViewportSnapshot {
     pub ready: bool,
     pub document_revision: u64,
     pub selected: Option<Selection>,
-    pub neb_image_index: Option<usize>,
+    pub preview_frame: Option<PreviewFrame>,
     pub show_bonds: bool,
     pub bond_count: usize,
     pub bond_source: String,
@@ -81,6 +81,13 @@ pub struct ViewportSnapshot {
     pub pixel_size: [u32; 2],
     pub frame_count: u64,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFrame {
+    pub job_id: String,
+    pub index: usize,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Selection {
@@ -391,7 +398,7 @@ impl Renderer {
         Ok(ViewportSnapshot {
             ready: self.frames > 0,
             document_revision: revision,
-            neb_image_index: None,
+            preview_frame: None,
             selected,
             show_bonds: self.show_bonds,
             bond_count: self.scene.bonds.len(),

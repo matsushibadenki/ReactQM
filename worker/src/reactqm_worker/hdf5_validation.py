@@ -39,12 +39,97 @@ def validate_infrared(vibrations, read, report, source_tolerance):
         raise ValueError("Inconsistent IR intensities")
 
 
+def check_hessian_frequencies(request, coordinates, hessian, frequencies, engine_version, *, ase_masses=False):
+    import numpy as np
+    import pyscf
+    from pyscf import gto
+    from pyscf.hessian import thermo
+
+    # Use the producer's projection and mass convention when available.
+    if engine_version != pyscf.__version__:
+        return
+    doc = request["document"]
+    numbers = [atom["atomic_number"] for atom in doc["atoms"]]
+    mol = gto.M(atom=list(zip(numbers, coordinates, strict=True)), unit="Angstrom",
+                basis=request["basis"], charge=doc["charge"], spin=doc["spin"], verbose=0)
+    mass = None
+    if ase_masses:
+        from ase.data import atomic_masses
+        mass = atomic_masses[numbers]
+    projected = thermo.harmonic_analysis(mol, hessian, imaginary_freq=False, mass=mass)["freq_wavenumber"]
+    if projected.shape != (len(frequencies),) or not np.allclose(projected, frequencies, atol=1e-4, rtol=1e-8):
+        raise ValueError("Hessian frequencies")
+
+
+def validate_thermochemistry(artifact, read, params, report):
+    import numpy as np
+    from pyscf.data import nist
+    from .thermochemistry import (FMAX, MODE_CUTOFF, MODELS, PCM_GRID, PCM_PROBE, PCM_SCALE,
+                                  PRESSURE, QRRHO_REFERENCE_CM1, SOLVENTS, standard_shift)
+
+    def check(attrs, expected):
+        for key, value in expected.items():
+            if value is None:
+                if key in attrs:
+                    raise ValueError(f"unexpected thermal attribute {key}")
+                continue
+            stored = attrs[key]
+            if np.shape(stored) != ():
+                raise ValueError(key)
+            if isinstance(value, str):
+                if stored != value:
+                    raise ValueError(key)
+            elif np.asarray(stored).dtype.kind not in "iuf" or not np.isclose(stored, value, atol=1e-10, rtol=1e-12):
+                raise ValueError(key)
+
+    for name in ("reactant", "product", "saddle"):
+        # Read through the link-checked dataset path before accessing any group attributes.
+        item = report[name]
+        modes = item["frequencies_cm1"]
+        read(f"thermochemistry/{name}/frequencies", (len(modes),), "cm^-1", modes)
+        corrections = item["corrections"] or {}
+        check(artifact[f"thermochemistry/{name}"].attrs, {
+            **{k: item[k] for k in ("electronic_hartree", "max_force_ev_per_angstrom")},
+            "solvated_electronic_hartree": item.get("solvated_electronic_hartree"),
+            "zpe_hartree": corrections.get("zpe_hartree"), "gibbs_hartree": corrections.get("gibbs_hartree"),
+        })
+        if corrections:
+            zpe = sum(value for value in modes if value > 0) / (2 * nist.HARTREE2WAVENUMBER)
+            if not np.isclose(zpe, corrections["zpe_hartree"], atol=1e-9, rtol=1e-7):
+                raise ValueError("thermochemical zero-point energy")
+
+    state = params.get("standard_state", "atmosphere")
+    solvent = params.get("solvent")
+    quasi = params.get("quasi_rrho", False)
+    if (report["source_job"] != params["source_job"] or report["temperature_kelvin"] != params["temperature_kelvin"]
+            or report.get("standard_state", "atmosphere") != state or report.get("solvent") != solvent
+            or report.get("quasi_rrho", False) != quasi):
+        raise ValueError("thermal input conditions")
+    attrs = artifact["thermochemistry"].attrs
+    check(attrs, {
+        "source_job": params["source_job"], "temperature_kelvin": params["temperature_kelvin"],
+        "model": "ideal-gas RRHO, single species per structure", "pressure_pa": PRESSURE,
+        "mode_cutoff_cm1": MODE_CUTOFF, "fmax_ev_per_angstrom": FMAX,
+        "entropy_model": "Grimme quasi-RRHO" if quasi else None,
+        "entropy_reference_cm1": QRRHO_REFERENCE_CM1 if quasi else None,
+        "pcm_model": MODELS[solvent["model"]] if solvent else None,
+        "pcm_solvent": solvent["medium"] if solvent else None,
+        "pcm_dielectric": SOLVENTS[solvent["medium"]] if solvent else None,
+        "pcm_lebedev_order": PCM_GRID if solvent else None, "pcm_vdw_scale": PCM_SCALE if solvent else None,
+        "pcm_probe_radius_angstrom": PCM_PROBE if solvent else None,
+    })
+    # Early gas / 1 atm results predate both standard-state attributes.
+    if state != "atmosphere" or solvent or "standard_state" in attrs or "standard_shift_hartree" in attrs:
+        check(attrs, {"standard_state": state, "standard_shift_hartree": standard_shift(params["temperature_kelvin"], state)})
+
+
 def validate(directory, coordinates, *, grid=False):
     import h5py
     import numpy as np
 
     result = json.loads((directory / "result.json").read_bytes())
-    request = json.loads((directory / "input.json").read_bytes())
+    input_bytes = (directory / "input.json").read_bytes()
+    request = json.loads(input_bytes)
     atoms = request["document"]["atoms"]
     count = len(atoms)
     geometry = (count, 3)
@@ -188,10 +273,6 @@ def validate(directory, coordinates, *, grid=False):
                 raise ValueError("vibrations playback")
         if report := result.get("transition"):
             from ase import units
-            from ase.data import atomic_masses
-            import pyscf
-            from pyscf import gto
-            from pyscf.hessian import thermo
             from .transition import aligned_rmsd, path_digest
 
             modes = report["frequencies_cm1"]
@@ -202,16 +283,8 @@ def validate(directory, coordinates, *, grid=False):
                     ("source_job", "seed_image", "imaginary_count", "steps", "sella_version"))
                     or json.loads(metadata["branches_json"]) != report["branches"]):
                 raise ValueError("transition report metadata")
-            # Reproject with the producing PySCF version to preserve older results across upgrades.
-            if pyscf.__version__ == result["engine_version"]:
-                numbers = [atom["atomic_number"] for atom in atoms]
-                doc = request["document"]
-                mol = gto.M(atom=list(zip(numbers, coordinates, strict=True)), unit="Angstrom",
-                            basis=request["basis"], charge=doc["charge"], spin=doc["spin"], verbose=0)
-                derived = thermo.harmonic_analysis(mol, force_constants, imaginary_freq=False,
-                                                   mass=atomic_masses[numbers])["freq_wavenumber"]
-                if derived.shape != (len(modes),) or not np.allclose(derived, modes, atol=1e-4, rtol=1e-8):
-                    raise ValueError("transition Hessian frequencies")
+            check_hessian_frequencies(request, coordinates, force_constants, modes, result["engine_version"],
+                                      ase_masses=True)
             max_force = np.linalg.norm(gradient, axis=1).max() * units.Hartree / units.Bohr
             if not np.isclose(max_force, report["max_force_ev_per_angstrom"], atol=1e-7, rtol=1e-6):
                 raise ValueError("transition saddle force")
@@ -229,9 +302,7 @@ def validate(directory, coordinates, *, grid=False):
             if "path_sha256" in report and path_digest(force_constants, frames_by_branch) != report["path_sha256"]:
                 raise ValueError("transition Hessian or IRC trajectory")
         if report := result.get("thermochemistry"):
-            for species in ("reactant", "product", "saddle"):
-                modes = report[species]["frequencies_cm1"]
-                read(f"thermochemistry/{species}/frequencies", (len(modes),), "cm^-1", modes)
+            validate_thermochemistry(artifact, read, request["thermochemistry"], report)
         if report := result.get("refinement"):
             for key in ("energies_hartree", "reference_hartree", "triples_hartree"):
                 read(f"refinement/{key}", (3,), "hartree", report[key])
@@ -239,25 +310,90 @@ def validate(directory, coordinates, *, grid=False):
             read("refinement/geometries", (3, *geometry), "angstrom",
                  [params["reactant"], params["product"], coordinates])
         if report := result.get("solution"):
+            from .thermochemistry import MODELS, MODE_CUTOFF, SOLVENTS
+
             modes = report["frequencies_cm1"]
             read("solution/positions", geometry, "angstrom", coordinates)
-            read("solution/hessian", hessian, "hartree/bohr^2")
-            read("solution/frequencies", (len(modes),), "cm^-1", modes)
+            force_constants = read("solution/hessian", hessian, "hartree/bohr^2")
+            frequencies = read("solution/frequencies", (len(modes),), "cm^-1", modes)
+            metadata = json.loads(artifact["solution"].attrs["report_json"])
+            solvent = request["solution"]
+            if (report["solvent"] != solvent or metadata["model"] != MODELS[solvent["model"]]
+                    or metadata["medium"] != solvent["medium"] or metadata["dielectric"] != SOLVENTS[solvent["medium"]]
+                    or metadata["optimizer"] != "ASE BFGS" or metadata["force_limit_ev_per_angstrom"] != 0.01
+                    or metadata["pyscf_version"] != result["engine_version"]
+                    or metadata["ase_version"] != report["ase_version"] or metadata["steps"] != report["steps"]
+                    or metadata["input_sha256"] != hashlib.sha256(input_bytes).hexdigest()
+                    or metadata["minimum_confirmed"] != report["minimum_confirmed"]
+                    or report["minimum_confirmed"] != all(value > MODE_CUTOFF for value in modes)
+                    or not np.isclose(metadata["electronic_hartree"], result["energy_hartree"], rtol=0, atol=1e-10)
+                    or not np.isclose(metadata["max_force_ev_per_angstrom"], report["max_force_ev_per_angstrom"],
+                                      rtol=1e-10, atol=1e-12)):
+                raise ValueError("solution optimization report")
+            stored_modes = metadata["frequencies_cm1"]
+            if np.shape(stored_modes) != frequencies.shape or not np.allclose(stored_modes, frequencies, atol=1e-10, rtol=1e-10):
+                raise ValueError("solution report frequencies")
+            check_hessian_frequencies(request, coordinates, force_constants, modes, result["engine_version"])
         if report := result.get("solution_path"):
-            for species in ("reactant", "product", "saddle"):
+            from .thermochemistry import MODELS, MODE_CUTOFF
+            from .transition import aligned_rmsd
+            from pyscf.data import nist
+
+            endpoints = {}
+            if not isinstance(artifact.get("solution_path", getlink=True), h5py.HardLink):
+                raise ValueError("solution_path")
+            group = artifact["solution_path"]
+            if not isinstance(group, h5py.Group):
+                raise ValueError("solution_path")
+            metadata = json.loads(group.attrs["report_json"])
+            solvent = report["solvent"]
+            if (metadata["path_verified"] != report["path_verified"]
+                    or metadata["model"] != MODELS[solvent["model"]] or metadata["medium"] != solvent["medium"]):
+                raise ValueError("solution_path verification")
+            for index, species in enumerate(("reactant", "product", "saddle")):
                 prefix = f"solution_path/{species}"
-                saddle = report["saddle"] if species == "saddle" else None
-                modes = saddle["frequencies_cm1"] if saddle else None
-                read(f"{prefix}/positions", geometry, "angstrom", coordinates if saddle else None)
-                frequencies = read(f"{prefix}/frequencies", (len(modes) if modes is not None else None,),
-                                   "cm^-1", modes)
-                if frequencies.size > 3 * count:
+                positions = read(f"{prefix}/positions", geometry, "angstrom",
+                                 coordinates if species == "saddle" else None)
+                info = metadata[species]
+                if species == "saddle":
+                    if (not np.isclose(info["electronic_hartree"], result["energy_hartree"], rtol=0, atol=1e-10)
+                            or info["branches"] != report["saddle"]["branches"]
+                            or info["frequencies_cm1"] != report["saddle"]["frequencies_cm1"]):
+                        raise ValueError("solution_path saddle")
+                    modes = report["saddle"]["frequencies_cm1"]
+                else:
+                    endpoints[species] = positions
+                    modes = info["frequencies_cm1"]
+                    if (json.loads(artifact[prefix].attrs["report_json"]) != info
+                            or info["minimum_confirmed"] != report["endpoint_minima"][index]
+                            or info["minimum_confirmed"] != all(value > MODE_CUTOFF for value in modes)
+                            or not np.isclose(info["electronic_hartree"], report["endpoint_energies_hartree"][index],
+                                              rtol=0, atol=1e-10)):
+                        raise ValueError(prefix)
+                if not 1 <= len(modes) <= 3 * count:
                     raise ValueError(prefix)
+                read(f"{prefix}/frequencies", (len(modes),), "cm^-1", modes)
                 read(f"{prefix}/hessian", hessian, "hartree/bohr^2")
+            barriers = metadata["electronic_barriers_kj_mol"]
+            if report["path_verified"]:
+                factor = nist.HARTREE2J * nist.AVOGADRO / 1000
+                for direction, endpoint in zip(("forward", "reverse"), report["endpoint_energies_hartree"]):
+                    if not np.isclose(barriers[direction], (result["energy_hartree"] - endpoint) * factor,
+                                      rtol=1e-8, atol=1e-5):
+                        raise ValueError("solution_path barrier")
+            elif barriers is not None:
+                raise ValueError("solution_path unverified barrier")
             trajectory = hashlib.sha256()
-            for direction, length in zip(("forward", "reverse"), report["lengths"]):
+            for i, (direction, length) in enumerate(zip(("forward", "reverse"), report["lengths"])):
                 if length:
                     frames = read(f"solution_path/saddle/irc_{direction}", (length, *geometry), "angstrom")
+                    if not np.allclose(frames[0], coordinates, rtol=0, atol=1e-8):
+                        raise ValueError("solution IRC start at saddle")
+                    branch = report["saddle"]["branches"][i]
+                    for side, relaxed in endpoints.items():
+                        if not np.isclose(aligned_rmsd(relaxed, frames[-1]), branch[f"{side}_rmsd_angstrom"],
+                                          rtol=1e-9, atol=1e-9):
+                            raise ValueError("solution IRC endpoint RMSD")
                     trajectory.update(frames.astype("<f8").tobytes())
             if trajectory.hexdigest() != report["frames_sha256"]:
                 raise ValueError("solution_path trajectory")

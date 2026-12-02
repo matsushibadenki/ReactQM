@@ -2,10 +2,10 @@
 use crate::{
     catalog::{Catalog, CatalogState},
     settings::CalculationSettings,
-    thermochemistry::{Report, Solvent, Species, StandardState},
+    thermochemistry::{Conditions as ThermalConditions, Report, Species},
 };
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 const BOLTZMANN: f64 = 1.380649e-23;
 const PLANCK: f64 = 6.62607015e-34;
@@ -32,10 +32,9 @@ pub struct Conditions {
     source: String,
     settings: CalculationSettings,
     engine_version: String,
-    temperature_kelvin: f64,
-    standard_state: StandardState,
-    solvent: Option<Solvent>,
-    quasi_rrho: bool,
+    #[serde(flatten)]
+    conditions: ThermalConditions,
+    name: String,
     gas: Pair,
     solution: Option<Pair>,
 }
@@ -80,37 +79,56 @@ pub fn compare(store: &Catalog, ids: &[String]) -> Result<Comparison, String> {
     let rows = ids
         .iter()
         .map(|id| {
-            let project = store.restore(id)?;
+            let project = store.restore_checked(id)?;
             let calculation = project.calculation.ok_or("rate_source")?;
             let report = calculation.thermochemistry.ok_or("rate_source")?;
-            Ok::<_, String>(Conditions {
+            let request = store.retry_source(id)?;
+            let input = request.thermochemistry.ok_or("rate_source")?;
+            let row = Conditions {
                 id: id.clone(),
                 source: report.source_job.clone(),
                 settings: project.settings,
                 engine_version: calculation.engine_version,
-                temperature_kelvin: report.temperature_kelvin,
-                standard_state: report.standard_state,
-                solvent: report.solvent,
-                quasi_rrho: report.quasi_rrho,
+                conditions: (&input).into(),
+                name: request.document.name,
                 gas: rates(&report, false),
                 solution: report.solvent.map(|_| rates(&report, true)),
-            })
+            };
+            let geometry = (
+                request.document.atoms,
+                request.document.charge,
+                request.document.spin,
+                input.reactant,
+                input.product,
+            );
+            Ok::<_, String>((row, geometry))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let comparable = match rows.as_slice() {
-        [a, b] => Some(
+        [(a, left), (b, right)] => Some(
             a.source == b.source
+                && left == right
                 && a.settings == b.settings
                 && a.engine_version == b.engine_version,
         ),
         _ => None,
     };
+    let rows = rows.into_iter().map(|(row, _)| row).collect();
     Ok(Comparison { rows, comparable })
 }
 
 #[tauri::command]
 pub async fn compare_rates(app: AppHandle, ids: Vec<String>) -> Result<Comparison, String> {
-    tauri::async_runtime::spawn_blocking(move || compare(app.state::<CatalogState>().get()?, &ids))
-        .await
-        .map_err(|_| "rate_source")?
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = compare(app.state::<CatalogState>().get()?, &ids);
+        if result
+            .as_ref()
+            .is_err_and(|error| error == "artifact_invalid")
+        {
+            let _ = app.emit("job-history-changed", ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| "rate_source")?
 }

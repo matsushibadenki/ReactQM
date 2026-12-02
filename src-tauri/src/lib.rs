@@ -801,7 +801,11 @@ async fn update_viewport(
                             .as_ref()
                             .map(|result| result.job_id.as_str()),
                     )?;
-                    snapshot.neb_image_index = path_preview.as_ref().and_then(|p| p.neb_index);
+                    snapshot.preview_frame =
+                        path_preview.as_ref().map(|p| renderer::PreviewFrame {
+                            job_id: p.job_id.clone(),
+                            index: p.index,
+                        });
                     Ok(snapshot)
                 })();
                 let _ = sender.try_send(result);

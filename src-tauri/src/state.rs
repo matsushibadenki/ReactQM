@@ -40,7 +40,7 @@ pub struct PathPreview {
     pub revision: u64,
     pub job_id: String,
     pub document: Document,
-    pub neb_index: Option<usize>,
+    pub index: usize,
 }
 
 #[derive(Default)]
@@ -120,7 +120,7 @@ impl Workspace {
             revision: self.document_revision,
             job_id: result.job_id.clone(),
             document,
-            neb_index: Some(index),
+            index,
         });
         Ok(())
     }

@@ -69,6 +69,7 @@ pub struct QueueItem {
     pub neb: Option<bool>,
     pub transition: bool,
     pub thermochemistry: bool,
+    pub thermal_conditions: Option<crate::thermochemistry::Conditions>,
     pub refinement: Option<crate::refinement::Method>,
     pub dynamics: Option<crate::dynamics::Input>,
     pub solution: Option<crate::thermochemistry::Solvent>,
@@ -114,6 +115,9 @@ impl QueueItem {
             solution_path: request
                 .and_then(|job| job.solution_path.as_ref().map(|path| path.solvent)),
             refinement: request.and_then(|job| job.refinement.as_ref().map(|path| path.method)),
+            thermal_conditions: request
+                .and_then(|job| job.thermochemistry.as_ref())
+                .map(Into::into),
             thermochemistry: request.is_some_and(|job| job.thermochemistry.is_some()),
             transition: request.is_some_and(|job| job.transition.is_some()),
             multiplicity: request.map(|job| job.document.spin + 1),

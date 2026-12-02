@@ -12,7 +12,7 @@ type Valence = { documentRevision: number; index: number; status: 'inferred' | '
 export type Field = 'density' | 'homo' | 'lumo' | 'homo_alpha' | 'lumo_alpha' | 'homo_beta' | 'lumo_beta';
 type NebResult = { climb: boolean; steps: number; ase_version: string; max_neb_force_ev_per_angstrom: number; images: { energy_hartree: number; max_force_ev_per_angstrom: number }[] };
 export type FieldResult = { job_id: string; method: string; vibrations?: Vibrations; fields?: Field[]; neb?: NebResult; dynamics?: DynamicsReport; solution_path?: SolutionPathReport };
-type View = { nebImageIndex: number | null; ready: boolean; documentRevision: number; selected: Selection | null; showBonds: boolean; bondCount: number; bondSource: 'rdkit' | 'geometry' | 'manual'; bondStatus: string; bondEngineVersion: string | null; doubleBondCount: number; tripleBondCount: number; pixelSize: number[]; frameCount: number };
+type View = { previewFrame: { jobId: string; index: number } | null; ready: boolean; documentRevision: number; selected: Selection | null; showBonds: boolean; bondCount: number; bondSource: 'rdkit' | 'geometry' | 'manual'; bondStatus: string; bondEngineVersion: string | null; doubleBondCount: number; tripleBondCount: number; pixelSize: number[]; frameCount: number };
 const icons = { fit: 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M8 12h8m-4-4v8', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', bonds: 'm7 7 10 10M9 5l10 10M7 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6m10 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6', atom: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18m0 6v6m-3-3h6' };
 function Glyph({ name }: { name: keyof typeof icons }) { return <svg aria-hidden="true" viewBox="0 0 24 24"><path d={icons[name]} /></svg>; }
 
@@ -70,11 +70,12 @@ export function MoleculeViewport({ locale, documentRevision, atomCount, manualBo
     const client = crypto.randomUUID();
     const theme = matchMedia('(prefers-color-scheme: dark)');
     let disposed = false, inFlight = false, dirty = true, attached = false, frame = 0;
+    let immediate = false;
     let actions: Action[] = [];
     async function flush() {
       frame = 0;
       if (disposed || inFlight || !dirty) return;
-      dirty = false; inFlight = true;
+      dirty = false; immediate = false; inFlight = true;
       const rect = node!.getBoundingClientRect();
       const batch = actions; actions = [];
       let clipTop = Math.max(0, document.querySelector('[data-app-chrome]')?.getBoundingClientRect().bottom ?? 0);
@@ -94,10 +95,10 @@ export function MoleculeViewport({ locale, documentRevision, atomCount, manualBo
       finally {
         inFlight = false;
         if (disposed) { void invoke('detach_viewport', { client }).catch(() => {}); }
-        else if (dirty) queue();
+        else if (dirty) queue(undefined, immediate);
       }
     }
-    function queue(action?: Action) {
+    function queue(action?: Action, now = false) {
       if (disposed) return;
       if (action) {
         const last = actions.at(-1);
@@ -106,9 +107,18 @@ export function MoleculeViewport({ locale, documentRevision, atomCount, manualBo
         else if (actions.length < 128) actions.push(action);
       }
       dirty = true;
-      if (!frame && !inFlight) frame = requestAnimationFrame(() => void flush());
+      immediate ||= now;
+      if (inFlight) return;
+      // Discrete commands and restored geometry must reach the native renderer
+      // even when WebKit pauses animation callbacks for an occluded window.
+      if (immediate) {
+        cancelAnimationFrame(frame);
+        void flush();
+      } else if (!frame) {
+        frame = requestAnimationFrame(() => void flush());
+      }
     }
-    schedule.current = queue;
+    schedule.current = action => queue(action, action?.kind !== 'orbit' && action?.kind !== 'zoom');
     const changed = () => queue();
     const observer = new ResizeObserver(changed);
     observer.observe(node); observer.observe(document.body);
@@ -121,7 +131,7 @@ export function MoleculeViewport({ locale, documentRevision, atomCount, manualBo
     const overlayChanged = (event: Event) => { if (event.target instanceof Element && event.target.closest('[data-app-chrome] .info')) queue(); };
     for (const event of ['pointerover', 'pointerout', 'focusin', 'focusout']) document.addEventListener(event, overlayChanged);
     const nativeWindow = getCurrentWindow();
-    const nativeListeners = [nativeWindow.onScaleChanged(changed), nativeWindow.onFocusChanged(changed)];
+    const nativeListeners = [nativeWindow.onScaleChanged(changed), nativeWindow.onFocusChanged(() => queue(undefined, true))];
     for (const listener of nativeListeners) void listener.catch(cause => { if (!disposed) setError(String(cause)); });
     const wheel = (event: WheelEvent) => {
       if (!current.current.atomCount) return;
@@ -145,6 +155,8 @@ export function MoleculeViewport({ locale, documentRevision, atomCount, manualBo
   const enabled = isTauri() && atomCount > 0;
   const selected = view?.documentRevision === documentRevision ? view.selected : null;
   const bondView = view?.documentRevision === documentRevision ? view : null;
+  const preview = bondView?.previewFrame;
+  const displayedFrame = preview && preview.jobId === result?.job_id ? preview.index : null;
   const orderedBonds = bondView?.bondSource === 'manual' || bondView?.bondSource === 'rdkit';
   const atomValence = valence?.documentRevision === documentRevision && valence.index === selected?.index ? valence : null;
   const analysisStatus = atomValence?.status === 'inferred' ? t.valenceInferred : atomValence?.status === 'unsupported' ? t.valenceUnsupported : atomValence?.status === 'failed' || valenceError ? t.valenceFailed : t.valenceAnalyzing;
@@ -189,7 +201,7 @@ export function MoleculeViewport({ locale, documentRevision, atomCount, manualBo
       <button type="button" className="info" aria-label={t.viewportHelp}>ⓘ<span role="tooltip" id="viewport-help">{t.viewportHelp}</span></button>
     </div>
     {result && !pathMode && result.method !== 'GFN2-xTB' ? <ElectronicFields key={`${documentRevision}/${result.job_id}`} result={result} revision={documentRevision} locale={locale} redraw={() => schedule.current()} /> : null}
-    {result?.vibrations ? <VibrationPlayer key={`${documentRevision}/${result.job_id}`} report={result.vibrations} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.solution_path ? <SolutionIrc key={`${documentRevision}/${result.job_id}`} report={result.solution_path} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.dynamics ? <DynamicsPlayer key={`${documentRevision}/${result.job_id}`} report={result.dynamics} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.neb ? <NebImages selected={bondView?.nebImageIndex ?? null} key={`${documentRevision}/${result.job_id}`} result={result.neb} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> :
+    {result?.vibrations ? <VibrationPlayer key={`${documentRevision}/${result.job_id}`} report={result.vibrations} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.solution_path ? <SolutionIrc displayed={displayedFrame} key={`${documentRevision}/${result.job_id}`} report={result.solution_path} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.dynamics ? <DynamicsPlayer key={`${documentRevision}/${result.job_id}`} report={result.dynamics} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> : result?.neb ? <NebImages selected={displayedFrame} key={`${documentRevision}/${result.job_id}`} result={result.neb} jobId={result.job_id} revision={documentRevision} locale={locale} redraw={redrawDynamics} /> :
       <MoleculeEditor key={documentRevision} locale={locale} disabled={editingDisabled} selected={selected ?? null} onEdit={onEdit} />}
 
     <div className="viewport-status" role="status">

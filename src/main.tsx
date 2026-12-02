@@ -1,3 +1,4 @@
+import { TransitionDetails, transitionConfirmed, type Transition } from './TransitionDetails';
 import { Research } from './Research';
 import { XtbQueue, XtbResult, type XtbReport } from './XtbFollowup';
 import { EscalationQueue, EscalationResult, type EscalationReport } from './Escalation';
@@ -25,10 +26,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useLayout, type PanelId } from './useLayout';
 import { DockWorkspace, FloatingPanel, LayoutTools, panelTitle } from './DockWorkspace';
 
-type Transition = {
-  source_job: string; seed_image: number; sella_version: string; steps: number; imaginary_count: number; frequencies_cm1: number[];
-  branches: { converged: boolean; match: 'reactant' | 'product' | null; reactant_rmsd_angstrom: number; product_rmsd_angstrom: number; max_force_ev_per_angstrom: number; steps: number }[];
-};
 type Calculation = FieldResult & { mace?: MaceReport; escalation?: EscalationReport; xtb_followup?: XtbReport; xtb_max_force?: number; mace_reference?: { selection: ReferenceSelection }; stoichiometry?: StoichiometryReport; input_hash: string; basis: string; energy_hartree: number; engine_version: string; elapsed_seconds: number; converged: boolean; settings?: Settings; transition?: Transition; thermochemistry?: ThermalReport; refinement?: RefinementReport; solution?: SolutionReport; spin_squared?: number; optimization?: { steps: number; max_force_ev_per_angstrom: number; ase_version: string } };
 type JobStatus = 'running' | 'cancelling' | 'succeeded' | 'cancelled' | 'failed' | 'timed_out' | 'interrupted' | 'corrupt';
 type InputFormat = 'xyz' | 'smiles' | 'sdf';
@@ -51,24 +48,6 @@ const paths = {
 };
 function Icon({ name }: { name: keyof typeof paths }) { return <svg aria-hidden="true" viewBox="0 0 24 24"><path d={paths[name]} /></svg>; }
 function Info({ text }: { text: string }) { return <button type="button" className="info" aria-label={text}>ⓘ<span role="tooltip">{text}</span></button>; }
-
-function TransitionDetails({ result, locale }: { result: Transition; locale: Locale }) {
-  const t = messages[locale];
-  const matches = new Set(result.branches.map(branch => branch.match));
-  const confirmed = result.imaginary_count === 1 && matches.has('reactant') && matches.has('product');
-  return <section className="transition-result">
-    <strong>{t.transitionJob} · Sella {result.sella_version}</strong>
-    <p role="status">{confirmed ? t.transitionConfirmed : t.transitionUnconfirmed}</p>
-    <p>{t.nebImage} {result.seed_image + 1} · {t.imaginaryModes} {result.imaginary_count}</p>
-    <p>{t.frequencies} (cm⁻¹) · {result.frequencies_cm1.map(value => value.toFixed(1)).join(' / ')}</p>
-    {result.branches.map((branch, i) => <div key={i}>
-      <strong>{i === 0 ? t.ircForward : t.ircReverse}</strong>
-      <span> · {branch.match ? t[branch.match] : branch.converged ? t.ircUnmatched : t.ircNotConverged}</span>
-      <small>RMSD · {t.reactant} {branch.reactant_rmsd_angstrom.toFixed(3)} Å · {t.product} {branch.product_rmsd_angstrom.toFixed(3)} Å</small>
-    </div>)}
-    <details><summary>{t.provenance}</summary><code>CI-NEB {result.source_job}</code></details>
-  </section>;
-}
 
 function App() {
   // Only drafts and a read-only projection live here; Rust owns the project/history/job.
@@ -131,6 +110,7 @@ function App() {
   const jobError = snapshot.job?.error;
   const shownError = error ?? layout.error ?? (dismissedJobError === snapshot.job?.id ? null : jobError);
   const result = snapshot.calculation;
+  const connectedSaddle = result?.transition ? transitionConfirmed(result.transition) : false;
 
   const moleculePanel = (      <section className="molecule-inspector" aria-labelledby="molecule-title">
         <div className="heading"><h2 id="molecule-title">{t.molecule}</h2>{snapshot.dirty ? <span className="dirty" aria-label={t.unsaved} title={t.unsaved}>●</span> : null}</div>
@@ -157,7 +137,10 @@ function App() {
           {result && <Info text={result.method === 'GFN2-xTB' ? t.screeningHelp : t.calculationHelp} />}
         </div>
         {result?.xtb_followup ? <XtbResult report={result.xtb_followup} energy={result.energy_hartree} locale={snapshot.locale} /> : result?.escalation ? <EscalationResult report={result.escalation} energy={result.energy_hartree} locale={snapshot.locale} /> : result?.mace_reference ? <><EscalationQueue locale={snapshot.locale} disabled={locked} submit={budget => void command('start_escalation', { id: result.job_id, budget })} /><ReferenceResult key={result.job_id} selection={result.mace_reference.selection} locale={snapshot.locale} jobId={result.job_id} atomCount={snapshot.atomCount} revision={snapshot.documentRevision} energy={result.energy_hartree} engineVersion={result.engine_version} /></> : result?.mace ? <MaceDetails key={result.job_id} report={result.mace} locale={snapshot.locale} jobId={result.job_id} atomCount={snapshot.atomCount} revision={snapshot.documentRevision} engineVersion={result.engine_version} /> : result?.stoichiometry ? <StoichiometryResult locale={snapshot.locale} report={result.stoichiometry} /> : result ? <div className="result">
-          <div className="result-overview">
+          {result.transition && <TransitionDetails key={result.job_id} result={result.transition} confirmed={connectedSaddle} locale={snapshot.locale} />}
+          {result.solution ? <SolutionDetails report={result.solution} locale={snapshot.locale} /> : null}
+          {result.thermochemistry ? <Thermochemistry report={result.thermochemistry} locale={snapshot.locale} /> : null}
+          <div className={result.transition || result.solution || result.thermochemistry ? "result-overview saddle-energy" : "result-overview"}>
             <div className="method">{result.dynamics ? `${ensembleName(result.dynamics.input.ensemble)} · ${conditionLabel(result.settings ?? defaultSettings)}` : result.refinement ? `${refinementName(result.refinement.method)} / ${result.basis.toUpperCase()}` : result.settings ? conditionLabel(result.settings) : `${result.method} / ${result.basis.toUpperCase()}`}</div>
             <span className="eyebrow">{result.neb ? `${t.reactant} · ${t.energy}` : t.energy}</span><div className="energy"><output>{result.energy_hartree.toFixed(10)}</output><span>Eh</span></div>
           </div>
@@ -166,20 +149,15 @@ function App() {
             <p>{t.maximumForce} · {result.xtb_max_force.toFixed(3)} eV/Å</p>
             <XtbQueue locale={snapshot.locale} disabled={locked} submit={budget => void command('start_xtb_followup', { id: result.job_id, budget })} />
           </> : null}
-          {result.transition ? <TransitionDetails result={result.transition} locale={snapshot.locale} /> : null}
-          {result.transition?.imaginary_count === 1 && result.transition.branches.some(branch => branch.match === 'reactant') && result.transition.branches.some(branch => branch.match === 'product') ?
+          {connectedSaddle ?
             <ThermalQueue key={result.job_id} locale={snapshot.locale} disabled={locked} onQueue={conditions => void command('start_thermochemistry', { id: result.job_id, ...conditions })} /> : null}
-          {snapshot.spin === 0 && snapshot.atomCount <= 10 && result.transition?.imaginary_count === 1 && result.transition.branches.some(branch => branch.match === 'reactant') && result.transition.branches.some(branch => branch.match === 'product') ?
+          {snapshot.spin === 0 && snapshot.atomCount <= 10 && connectedSaddle ?
             <RefinementQueue key={result.job_id} locale={snapshot.locale} disabled={locked} queue={(method, basis) => void command('start_refinement', { id: result.job_id, method, basis })} /> : null}
           {result.refinement ? <RefinementComparison report={result.refinement} basis={result.basis} locale={snapshot.locale} /> : null}
-          {result.thermochemistry ? <Thermochemistry report={result.thermochemistry} locale={snapshot.locale} /> : null}
-          {result.transition?.imaginary_count === 1 && result.method === 'RHF' && snapshot.atomCount <= 10
-            && result.transition.branches.some(branch => branch.match === 'reactant')
-            && result.transition.branches.some(branch => branch.match === 'product') ?
+          {connectedSaddle && result.method === 'RHF' && snapshot.atomCount <= 10 ?
             <SolutionQueue locale={snapshot.locale} title={solutionPathLabels[snapshot.locale].title} disabled={locked}
               queue={solvent => void command('start_solution_path', { id: result.job_id, solvent })} /> : null}
           {result.solution_path ? <SolutionBarriers report={result.solution_path} energy={result.energy_hartree} locale={snapshot.locale} /> : null}
-          {result.solution ? <SolutionDetails report={result.solution} locale={snapshot.locale} /> : null}
           {result.optimization ? <p className="job-status">{t.optimizeStructure} · ASE BFGS {result.optimization.ase_version} · {t.optimizationStep} {result.optimization.steps} · {t.maximumForce} {result.optimization.max_force_ev_per_angstrom.toPrecision(3)} eV/Å</p> : null}
           {result.spin_squared !== undefined ? <dl><div><dt>⟨S²⟩ <Info text={t.spinSquaredHelp} /></dt><dd>{result.spin_squared.toFixed(4)} / {(snapshot.spin * (snapshot.spin + 2) / 4).toFixed(4)}</dd></div></dl> : null}
           <details><summary>{t.provenance}</summary><dl><div><dt>{t.engine}</dt><dd>{result.method === 'GFN2-xTB' ? 'tblite' : 'PySCF'} {result.engine_version}</dd></div><div><dt>{t.elapsed}</dt><dd>{result.elapsed_seconds.toFixed(2)} s</dd></div></dl>

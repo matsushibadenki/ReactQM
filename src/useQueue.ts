@@ -1,6 +1,7 @@
 import type { XtbPolicy } from './XtbFollowup';
 import type { Policy } from './Escalation';
 import type { ReferenceSelection } from './MaceReference';
+import type { ThermalConditions } from './Thermochemistry';
 import type { Solvent } from './Solution';
 import type { DynamicsInput } from './Dynamics';
 import type { Settings } from './CalculationControls';
@@ -23,6 +24,7 @@ export type QueueItem = {
   solutionPath?: Solvent | null;
   transition?: boolean;
   thermochemistry?: boolean;
+  thermalConditions?: ThermalConditions | null;
   refinement?: 'mp2' | 'ccsdt' | null;
   neb?: boolean | null;
   multiplicity?: number | null;

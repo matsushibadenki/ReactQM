@@ -219,7 +219,7 @@ pub async fn show_frame(
             revision: expected_revision,
             job_id,
             document: frame.clone(),
-            neb_index: None,
+            index,
         });
         Ok(())
     })

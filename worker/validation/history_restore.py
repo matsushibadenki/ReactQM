@@ -127,6 +127,27 @@ def corrupt(job_dir, dataset, report, mutation):
             artifact["energy"][()] += 1.0
         elif mutation == "hessian_value":
             data[1, 1, 2, 2] += .02
+        elif mutation == "thermal_gibbs":
+            product = artifact["thermochemistry/product"].attrs
+            product["gibbs_hartree"] = product.get("gibbs_hartree", 0.0) + 0.01
+        elif mutation == "thermal_temperature":
+            artifact["thermochemistry"].attrs["temperature_kelvin"] += 10
+        elif mutation == "thermal_pcm":
+            artifact["thermochemistry/saddle"].attrs["solvated_electronic_hartree"] += 0.02
+        elif mutation == "minimum_verdict":
+            group = artifact["solution"]
+            record = json.loads(group.attrs["report_json"])
+            record["minimum_confirmed"] = not record["minimum_confirmed"]
+            group.attrs["report_json"] = json.dumps(record)
+        elif mutation == "solution_position":
+            artifact["solution/positions"][0, 0] += .05
+        elif mutation == "solution_barrier":
+            group = artifact["solution_path"]
+            record = json.loads(group.attrs["report_json"])
+            record["electronic_barriers_kj_mol"]["forward"] += 1.0
+            group.attrs["report_json"] = json.dumps(record)
+        elif mutation == "solution_endpoint":
+            artifact["solution_path/product/positions"][-1, 2] += .15
         elif mutation == "irc_endpoint":
             data[-1, 1, 2] += .05
         elif mutation == "irc_middle":
@@ -165,6 +186,12 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def thermal_mutations(result):
+    if thermal := result.get("thermochemistry"):
+        return ["thermal_gibbs", "thermal_temperature"] + (["thermal_pcm"] if thermal.get("solvent") else [])
+    return []
+
+
 def check_workspace(workspace, label):
     with sqlite3.connect(workspace / "jobs.sqlite3") as index:
         jobs = index.execute("SELECT id, name FROM jobs WHERE status='succeeded' ORDER BY sequence").fetchall()
@@ -175,6 +202,9 @@ def check_workspace(workspace, label):
         result = json.loads((workspace / "jobs" / job / "result.json").read_bytes())
         dataset, report = mutation_targets(result)
         mutations = ["shape", "unit", "value", "nonfinite"] + (["report"] if report else [])
+        mutations += thermal_mutations(result)
+        if result.get("solution"):
+            mutations += ["minimum_verdict", "hessian_value", "solution_position"]
         if result.get("optimization", {}).get("gradient_sha256"):
             mutations.append("gradient_direction")
         for mutation in mutations:
@@ -194,7 +224,7 @@ def check_workspace(workspace, label):
 
 
 SUITES = {
-    "core": (), "extended": ("settings_probe", "stoichiometry_probe", "solution_path_probe"),
+    "core": (), "extended": ("settings_probe", "stoichiometry_probe", "solution_path_probe", "solution_probe", "rate_probe"),
     "mace": ("mace_probe",),
 }
 
@@ -219,7 +249,7 @@ def build_probes(suite):
         *(flag for name in targets for flag in ("--example", name)))
 
 
-def fixture_workspaces(suite, *, neb_only=False):
+def fixture_workspaces(suite, *, neb_only=False, only_probe=None):
     if suite == "core":
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)
@@ -240,6 +270,8 @@ def fixture_workspaces(suite, *, neb_only=False):
                 yield workspace, "core"
     else:
         for name in SUITES[suite]:
+            if only_probe and name != only_probe:
+                continue
             with tempfile.TemporaryDirectory() as temporary:
                 args = ("--screening",) if name == "settings_probe" else ()
                 yield probe_workspace(name, temporary, *args), name
