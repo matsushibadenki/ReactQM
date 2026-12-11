@@ -15,7 +15,8 @@ import h5py
 import numpy as np
 
 from history_restore import (
-    ROOT, PROBE, SUITES, build_probes, corrupt, fixture_workspaces, mutation_targets, parse_suite, run, thermal_mutations,
+    ROOT, PROBE, SUITES, build_probes, corrupt, fixture_workspaces, mutation_targets, parse_suite, run,
+    thermochemistry_mutations,
 )
 from reactqm_worker.workspace_backup import backup_workspace
 
@@ -119,6 +120,35 @@ def thermal_evidence(directory):
                 "missing": missing, "rows": rows}
 
 
+def stoichiometry_evidence(directory):
+    from scipy.constants import Avogadro, R, physical_constants
+
+    with h5py.File(directory / "result.h5") as h5:
+        report = json.loads(h5["stoichiometry/report_json"][()])
+    temperature = report["temperature_kelvin"]
+    reactants, products = report["reactants"], report["products"]
+    reactant_count, product_count = (sum(term["coefficient"] for term in side) for side in (reactants, products))
+    reactant_g, product_g = (math.fsum(term["coefficient"] * term["corrections"]["gibbs_hartree"]
+                                      for term in side) for side in (reactants, products))
+    factor = physical_constants["Hartree energy"][0] * Avogadro / 1000
+    shift = R * temperature / 1000 * math.log(1000 * R * temperature / 101325)
+    reaction = (product_g - reactant_g) * factor
+    rows = {"反応 ΔG": [reaction, reaction + (product_count - reactant_count) * shift]}
+    for label, total, count in (("正方向 ΔG‡", reactant_g, reactant_count), ("逆方向 ΔG‡", product_g, product_count)):
+        if report["saddle"] is None:
+            rows[label] = [None, None]
+        else:
+            barrier = (report["saddle"]["corrections"]["gibbs_hartree"] - total) * factor
+            rows[label] = [barrier, barrier + (1 - count) * shift]
+    sides = [" + ".join(f'{term["coefficient"]} × {term["name"]}' for term in side) for side in (reactants, products)]
+    model = "Grimme quasi-RRHO" if report["quasi_rrho"] else "RRHO"
+    return {"conditions": f"{temperature:g} K · {model}", "equation": " → ".join(sides),
+            "counts": f"化学量論係数の合計 · {reactant_count} → {product_count}",
+            "shift": f"化学種1 molあたりの補正 · {shift:.2f} kJ/mol",
+            "rows": {label: [f"{value:,.2f}" if value is not None else "—" for value in pair]
+                     for label, pair in rows.items()}}
+
+
 @contextmanager
 def desktop_session(workspace, job_id, name, outcome, ax):
     executable = PROBE.parents[1] / "reactqm"
@@ -163,6 +193,9 @@ def check_case(workspace, job_id, name, energy, outcome, ax):
                 if result.get("thermochemistry"):
                     mode = "thermal"
                     expected_labels.append(json.dumps(thermal_evidence(workspace / "jobs" / job_id)))
+                if result.get("stoichiometry"):
+                    mode = "stoichiometry"
+                    expected_labels.append(json.dumps(stoichiometry_evidence(workspace / "jobs" / job_id)))
                 if result.get("solution"):
                     mode = "solution"
                     with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
@@ -291,6 +324,7 @@ def configure(parser):
     filters = parser.add_mutually_exclusive_group()
     filters.add_argument("--rates-only", action="store_true", help="Check history selection and Eyring comparisons")
     filters.add_argument("--thermal-only", dest="only_probe", action="store_const", const="rate_probe", help="Check the real endpoint thermochemistry fixtures")
+    filters.add_argument("--stoichiometry-only", dest="only_probe", action="store_const", const="stoichiometry_probe", help="Check standard-state conversions for the real stoichiometry fixtures")
     filters.add_argument("--solution-only", dest="only_probe", action="store_const", const="solution_probe", help="Check the standalone PCM optimization fixtures")
     filters.add_argument("--solution-path-only", dest="only_probe", action="store_const", const="solution_path_probe", help="Generate and check the extended PCM path fixture")
     filters.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")
@@ -309,7 +343,7 @@ def main():
         raise SystemExit("--neb-only requires the core suite")
     if args.mace_reference_only and args.suite != "mace":
         raise SystemExit("--mace-reference-only requires the mace suite")
-    build_probes(args.suite)
+    build_probes(args.suite, args.only_probe)
     run("npm", "run", "tauri", "--", "build", "--debug", "--no-bundle")
     with tempfile.TemporaryDirectory(prefix="reactqm-history-ui-") as temporary:
         root = Path(temporary)
@@ -348,7 +382,7 @@ def check_workspaces(workspaces, root, ax, reference_only=False):
             selected += 1
             dataset, report = mutation_targets(result)
             mutations = ["report" if report else "unit"]
-            mutations += thermal_mutations(result)
+            mutations += thermochemistry_mutations(result)
             if result.get("solution"):
                 mutations += ["minimum_verdict", "hessian_value", "solution_position"]
             if result.get("solution_path", {}).get("path_verified"):

@@ -298,6 +298,8 @@ macOSの画面回帰は `npm run test:history-restore-ui -- extended --thermal-o
 
 各側1〜8項、各係数1〜16、化学種当たり1〜16原子が対象です。全化学種で電子状態計算の設定を揃えます。鞍点を省略した場合は反応自由エネルギーを比較できます。指定した鞍点と端点の経路接続は別途IRCで確認してください。
 
+比較表の「1 atm → 1 M 換算」を開くと、反応物側と生成物側の係数の合計、化学種1 molあたりの補正量を確認できます。ログイン中のmacOSでは `npm run test:history-restore-ui -- extended --stoichiometry-only` で、UHFの実計算から履歴復元、標準状態ごとの画面照合、破損成果物の拒否まで再現できます。`REACTQM_STOICHIOMETRY_CAPTURE_DIR` を指定すると結果画面を保存します。
+
 #### Worker CLI
 
 気相の最適化済み化学種を個別のPySCF単一点ジョブ入力として用意し、化学量論をJSONで指定します。パスはマニフェストからの相対パスです。以下は同じ組成を両側に持つ交換反応の指定例です。

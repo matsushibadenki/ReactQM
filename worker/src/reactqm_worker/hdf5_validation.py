@@ -1,6 +1,7 @@
 """Validate the scientific payload of a checksum-verified desktop result."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -123,6 +124,56 @@ def validate_thermochemistry(artifact, read, params, report):
         check(attrs, {"standard_state": state, "standard_shift_hartree": standard_shift(params["temperature_kelvin"], state)})
 
 
+def validate_stoichiometry(group, summary):
+    import h5py
+    from pyscf.data import nist
+
+    if (not isinstance(group, h5py.Group)
+            or not isinstance(group.get("report_json", getlink=True), h5py.HardLink)):
+        raise ValueError("stoichiometry/report_json")
+    dataset = group["report_json"]
+    if (not isinstance(dataset, h5py.Dataset) or dataset.shape != ()
+            or dataset.is_virtual or dataset.external
+            or h5py.check_string_dtype(dataset.dtype) is None):
+        raise ValueError("stoichiometry/report_json")
+    report = json.loads(dataset[()])
+    for key in ("temperature_kelvin", "quasi_rrho", "per_species_shift_kj_mol",
+                "atmosphere_kj_mol", "molar_kj_mol"):
+        if report[key] != summary[key]:
+            raise ValueError(f"stoichiometry/{key}")
+
+    def gibbs(term):
+        energy = term["corrections"]["gibbs_hartree"]
+        if type(energy) not in (int, float) or not math.isfinite(energy):
+            raise ValueError("stoichiometry/species Gibbs energy")
+        return energy
+
+    totals = {}
+    for role in ("reactants", "products"):
+        entries = report[role]
+        terms = [{key: item[key] for key in ("job_id", "coefficient", "name")} for item in entries]
+        if terms != summary[role] or report["species_counts"][role] != summary[role[:-1] + "_count"]:
+            raise ValueError(f"stoichiometry/{role}")
+        totals[role] = math.fsum(term["coefficient"] * gibbs(term) for term in entries)
+
+    saddle = report["saddle"]
+    if (saddle["job_id"] if saddle else None) != summary["saddle"]:
+        raise ValueError("stoichiometry/saddle")
+    differences = {"reaction": totals["products"] - totals["reactants"]}
+    deltas = {"reaction": summary["product_count"] - summary["reactant_count"]}
+    if saddle is not None:
+        transition = gibbs(saddle)
+        differences.update(forward=transition - totals["reactants"], reverse=transition - totals["products"])
+        deltas.update(forward=1 - summary["reactant_count"], reverse=1 - summary["product_count"])
+    if deltas != report["delta_species_count"]:
+        raise ValueError("stoichiometry/delta_species_count")
+
+    factor = nist.HARTREE2J * nist.AVOGADRO / 1000
+    for key, difference in differences.items():
+        if not math.isclose(difference * factor, summary["atmosphere_kj_mol"][key], rel_tol=0, abs_tol=1e-5):
+            raise ValueError(f"stoichiometry/{key} Gibbs energy")
+
+
 def validate(directory, coordinates, *, grid=False):
     import h5py
     import numpy as np
@@ -219,28 +270,10 @@ def validate(directory, coordinates, *, grid=False):
         if summary := result.get("stoichiometry"):
             if not isinstance(artifact.get("stoichiometry", getlink=True), h5py.HardLink):
                 raise ValueError("stoichiometry")
-            group = artifact["stoichiometry"]
-            if (not isinstance(group, h5py.Group)
-                    or not isinstance(group.get("report_json", getlink=True), h5py.HardLink)):
-                raise ValueError("stoichiometry/report_json")
-            dataset = group["report_json"]
-            if (not isinstance(dataset, h5py.Dataset) or dataset.shape != ()
-                    or dataset.is_virtual or dataset.external
-                    or h5py.check_string_dtype(dataset.dtype) is None):
-                raise ValueError("stoichiometry/report_json")
-            report = json.loads(dataset[()])
-            for key in ("temperature_kelvin", "quasi_rrho", "per_species_shift_kj_mol",
-                        "atmosphere_kj_mol", "molar_kj_mol"):
-                if report[key] != summary[key]:
-                    raise ValueError(f"stoichiometry/{key}")
-            for role in ("reactants", "products"):
-                terms = [{key: item[key] for key in ("job_id", "coefficient", "name")}
-                         for item in report[role]]
-                if terms != summary[role] or report["species_counts"][role] != summary[role[:-1] + "_count"]:
-                    raise ValueError(f"stoichiometry/{role}")
-            saddle = report["saddle"]
-            if (saddle["job_id"] if saddle else None) != summary["saddle"]:
-                raise ValueError("stoichiometry/saddle")
+            try:
+                validate_stoichiometry(artifact["stoichiometry"], summary)
+            except OverflowError as error:
+                raise ValueError("stoichiometry/Gibbs energy overflow") from error
         if "mace_reference" in result:
             read("mace_reference/forces", geometry, "eV/angstrom",
                  result["mace_reference"]["forces_ev_per_angstrom"])

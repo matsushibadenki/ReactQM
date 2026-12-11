@@ -262,7 +262,7 @@ An optional request flag selects the PySCF Grimme quasi-RRHO vibrational entropy
 
 The stoichiometry CLI reads a reaction manifest and bounded single-point requests, verifies balanced elements and charge, and runs gas thermochemistry once per unique species and stationarity role. It sums 1 atm Gibbs energies by coefficient and applies the species-count difference to convert each reaction or activation energy to 1 M. The JSON records input hashes, stationary-point diagnostics, engine settings, species counts and both standard states.
 
-The desktop workflow freezes geometries, stoichiometric coefficients, common electronic settings and job IDs from verified history receipts. The Worker uses the same evaluator as the CLI. Its HDF5 artifact stores per-species results and input hashes, while the WebView receives the reaction summary and both standard-state energy rows. The Rust receipt check binds the summary to the saved source selection and verifies the conversion and forward/reverse thermodynamic identity.
+The desktop workflow freezes geometries, stoichiometric coefficients, common electronic settings and job IDs from verified history receipts. The Worker uses the same evaluator as the CLI. Its HDF5 artifact stores per-species results and input hashes. The WebView receives the scalar reaction summary, coefficient totals and standard-state energies. The Rust receipt check binds the summary to the saved source selection and verifies the conversion and forward/reverse thermodynamic identity. Checked restore also reconstructs the 1 atm reaction energy and any directional barriers from the per-species HDF5 Gibbs energies and validates the coefficient differences used for conversion.
 
 
 

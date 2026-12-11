@@ -355,6 +355,7 @@ main { padding-top: 0; }
 .stoichiometry-form label { display: grid; gap: 4px; }
 .stoichiometry-term { display: grid; grid-template-columns: minmax(0, 1fr) 4rem auto; gap: 6px; margin-bottom: 4px; }
 .stoichiometry-term select, .stoichiometry-term input, .stoichiometry-form select { width: 100%; min-width: 0; }
+.stoichiometry-equation { overflow-wrap: anywhere; text-wrap: pretty; }
 
 .research-question { grid-column: 1 / -1; }
 .research-answer { white-space: pre-wrap; overflow-wrap: anywhere; }

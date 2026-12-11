@@ -169,7 +169,12 @@ def corrupt(job_dir, dataset, report, mutation):
         elif report == "stoichiometry":
             record = artifact["stoichiometry/report_json"]
             summary = json.loads(record[()])
-            summary["temperature_kelvin"] += 10
+            if mutation == "species_gibbs":
+                summary["reactants"][0]["corrections"]["gibbs_hartree"] += .01
+            elif mutation == "species_delta":
+                summary["delta_species_count"]["reaction"] += 1
+            else:
+                summary["temperature_kelvin"] += 10
             record[()] = json.dumps(summary)
         else:
             artifact[report].attrs.modify("report_json", "{}")
@@ -186,9 +191,11 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def thermal_mutations(result):
+def thermochemistry_mutations(result):
     if thermal := result.get("thermochemistry"):
         return ["thermal_gibbs", "thermal_temperature"] + (["thermal_pcm"] if thermal.get("solvent") else [])
+    if result.get("stoichiometry"):
+        return ["species_gibbs", "species_delta"]
     return []
 
 
@@ -202,7 +209,7 @@ def check_workspace(workspace, label):
         result = json.loads((workspace / "jobs" / job / "result.json").read_bytes())
         dataset, report = mutation_targets(result)
         mutations = ["shape", "unit", "value", "nonfinite"] + (["report"] if report else [])
-        mutations += thermal_mutations(result)
+        mutations += thermochemistry_mutations(result)
         if result.get("solution"):
             mutations += ["minimum_verdict", "hessian_value", "solution_position"]
         if result.get("optimization", {}).get("gradient_sha256"):
@@ -242,8 +249,11 @@ def parse_suite(description, configure=None, *, allow_all=False):
     return args
 
 
-def build_probes(suite):
-    examples = tuple(name for items in SUITES.values() for name in items) if suite == "all" else SUITES[suite]
+def build_probes(suite, only_probe=None):
+    if only_probe:
+        examples = (only_probe,)
+    else:
+        examples = tuple(name for items in SUITES.values() for name in items) if suite == "all" else SUITES[suite]
     targets = ("history_restore_probe", *examples)
     run("cargo", "build", "--locked", "--manifest-path", "src-tauri/Cargo.toml",
         *(flag for name in targets for flag in ("--example", name)))
