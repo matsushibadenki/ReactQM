@@ -175,6 +175,54 @@ def refinement_evidence(directory):
     return {"method": method, "rows": rows, "record": record}
 
 
+def xtb_followup_evidence(directory):
+    from ase import units
+
+    def maximum_force(h5):
+        gradient = h5["gradient"][:]
+        return np.linalg.norm(gradient, axis=1).max() * units.Hartree / units.Bohr
+
+    request = json.loads((directory / "input.json").read_bytes())
+    policy = request["xtb_followup"]
+    source = directory.with_name(policy["source_job"])
+    with h5py.File(source / "result.h5") as original:
+        source_force = maximum_force(original)
+        engine = original.attrs["tblite_version"]
+        energy = original["energy"][()]
+    np.testing.assert_allclose(source_force, policy["max_force_ev_per_angstrom"], rtol=1e-10, atol=1e-10)
+    assert energy == policy["source_energy_hartree"] and engine == policy["source_engine"]
+
+    document = request["document"]
+    budget = policy["budget"]
+    unsupported = any(atom["atomic_number"] > 10 for atom in document["atoms"])
+    reason = None
+    if unsupported:
+        decision = "out_of_scope"
+        with sqlite3.connect(directory.parents[1] / "jobs.sqlite3") as db:
+            (formula,) = db.execute("SELECT formula FROM jobs WHERE id=?", (request["job_id"],)).fetchone()
+        reason = f"H〜Neの範囲外の元素を含む · {formula}"
+    elif source_force <= .30:
+        decision = "below_threshold"
+    elif budget == 0:
+        decision = "no_budget"
+    else:
+        decision = "dft"
+        reason = "適用範囲内・閾値超過・予算あり"
+    assert decision == policy["decision"]
+    verdict = {"dft": "PBE0 / def2-SVP", "no_budget": "停止・DFT予算なし",
+               "below_threshold": "停止・最大力が0.30 eV/Å以下", "out_of_scope": "停止・DFT判定の適用範囲外"}[decision]
+    values = {"最大力 · GFN2-xTB": f"{source_force:.3f} eV/Å", "力の閾値": "0.30 eV/Å",
+              "DFT計算の予算": f"{int(decision == 'dft')}/{budget}"}
+    provenance = [f"tblite {engine} · {energy:.10f} Eh", policy["source_job"]]
+    if decision == "dft":
+        with h5py.File(directory / "result.h5") as h5:
+            values.update({"全エネルギー · DFT": f"{h5['energy'][()]:.10f} Eh",
+                           "最大力 · DFT": f"{maximum_force(h5):.3f} eV/Å"})
+            provenance.append(f"PySCF {h5.attrs['pyscf_version']}")
+    return {"decision": decision, "verdict": verdict, "reason": reason,
+            "values": values, "provenance": provenance}
+
+
 @contextmanager
 def desktop_session(workspace, job_id, name, outcome, ax):
     executable = PROBE.parents[1] / "reactqm"
@@ -225,6 +273,9 @@ def check_case(workspace, job_id, name, energy, outcome, ax):
                 if result.get("refinement"):
                     mode = "refinement"
                     expected_labels.append(json.dumps(refinement_evidence(workspace / "jobs" / job_id)))
+                if result.get("xtb_followup"):
+                    mode = "xtb-followup"
+                    expected_labels.append(json.dumps(xtb_followup_evidence(workspace / "jobs" / job_id)))
                 if result.get("solution"):
                     mode = "solution"
                     with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
@@ -355,6 +406,7 @@ def configure(parser):
     filters.add_argument("--thermal-only", dest="only_probe", action="store_const", const="rate_probe", help="Check the real endpoint thermochemistry fixtures")
     filters.add_argument("--stoichiometry-only", dest="only_probe", action="store_const", const="stoichiometry_probe", help="Check standard-state conversions for the real stoichiometry fixtures")
     filters.add_argument("--refinement-only", dest="only_probe", action="store_const", const="refinement_probe", help="Check electronic barriers for real MP2 and CCSD(T) calculations")
+    filters.add_argument("--xtb-only", dest="only_probe", action="store_const", const="settings_probe", help="Check real xTB jobs and all four DFT follow-up decisions")
     filters.add_argument("--solution-only", dest="only_probe", action="store_const", const="solution_probe", help="Check the standalone PCM optimization fixtures")
     filters.add_argument("--solution-path-only", dest="only_probe", action="store_const", const="solution_path_probe", help="Generate and check the extended PCM path fixture")
     filters.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")

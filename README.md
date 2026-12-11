@@ -408,7 +408,9 @@ npm run test:screening
 
 完了済みGFN2-xTB結果を復元して「GFN2-xTBからDFTを選択」を開き、DFT計算の予算を0または1件に設定します。判定ルールv1では、気相の中性一重項、H〜Neの2〜16原子、xTB最大力0.30 eV/Å超、予算1件のとき、同じ座標でPBE0／def2-SVP計算を行います。最大力は停留点から外れた構造の選別に使う指標で、xTBの予測誤差やDFTの必要性を保証する値ではありません。
 
-結果は元のxTBジョブ、最大力、予算、DFTの結果または停止理由とともに履歴から復元できます。最大力サマリーを持たない旧結果は、履歴からxTBを再計算してから使用します。`npm run test:screening` で実Workerと履歴を検証できます。
+履歴から結果を復元すると、xTB最大力と閾値、DFT予算、選定または停止の理由を確認できます。適用範囲外では対象条件を、DFTを実行した場合はPBE0／def2-SVPのエネルギーと最大力を表示します。元のxTBジョブとエンジン版は「計算記録」にあります。最大力サマリーを持たない旧結果は、履歴からxTBを再計算してから使用します。
+
+`npm run test:screening` で実Workerと履歴を検証できます。ログイン中のmacOSでは `npm run test:history-restore-ui -- extended --xtb-only` で、実計算から4種類の判断の履歴復元と画面照合を行います。`REACTQM_XTB_CAPTURE_DIR` を指定すると各判断の画面も保存します。
 
 English: Install the optional screening extra, select GFN2-xTB and add a single-point job to the queue. The result, conditions and engine version are available in history and project saves.
 

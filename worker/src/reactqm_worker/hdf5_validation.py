@@ -261,6 +261,17 @@ def validate(directory, coordinates, *, grid=False):
                 if ("gradient_sha256" in optimization and
                         hashlib.sha256(gradient.astype("<f8").tobytes()).hexdigest() != optimization["gradient_sha256"]):
                     raise ValueError("optimization gradient")
+            screening_force = result.get("xtb_max_force")
+            reported_force = followup["dft_max_force_ev_per_angstrom"] if followup else screening_force
+            if reported_force is not None:
+                from ase import units
+
+                max_force = np.linalg.norm(gradient, axis=1).max() * units.Hartree / units.Bohr
+                if not np.isclose(max_force, reported_force, rtol=1e-10, atol=1e-10):
+                    raise ValueError("xTB decision maximum force")
+                if screening_force is not None and not np.isclose(
+                        artifact.attrs["max_force_ev_per_angstrom"], screening_force, rtol=1e-10, atol=1e-10):
+                    raise ValueError("xTB maximum force metadata")
         for name in ("escalation", "xtb_followup"):
             if name in result:
                 group = artifact.get(name, getlink=True)

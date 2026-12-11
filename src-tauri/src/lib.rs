@@ -467,7 +467,11 @@ async fn queue_verified_job(
     create: impl FnOnce(&Catalog) -> Result<JobRequest, String> + Send + 'static,
 ) -> Result<WorkspaceSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let source = create(app.state::<CatalogState>().get()?)?;
+        let source = create(app.state::<CatalogState>().get()?).inspect_err(|error| {
+            if error == "artifact_invalid" {
+                let _ = app.emit("job-history-changed", ());
+            }
+        })?;
         let runner = app.state::<Scheduler>();
         let gate = runner.gate.lock().map_err(|_| "storage")?;
         if gate.stopping {

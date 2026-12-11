@@ -226,6 +226,8 @@ Desktop optimization reports include a SHA-256 over the final gradient in atom-m
 
 The optional locked Worker extra loads tblite in the existing isolated process. GFN2-xTB is a gas-phase singlet single point for H–Rn. The request envelope uses the built-in GFN2 basis identifier and a zero placeholder for the inapplicable PySCF convergence tolerance. The adapter converts Å to bohr and persists explicit SCC settings, charge, multiplicity, convergence, native and binding versions, and atomic-unit energy/gradient in HDF5. The queue, timeout, cancellation and receipt verification follow the same execution path as PySCF jobs. Missing tblite and SCC nonconvergence are distinct failed-job states.
 
+The xTB follow-up loads the source through checked restore before freezing the decision in a new request. Checked restore recomputes the xTB maximum force from its HDF5 gradient and validates the stored force attribute. It also recomputes the DFT maximum force for follow-ups that ran PBE0. Rust uses the same scope check for the policy and the restored result projection. The WebView receives the decision, scalar values and the applicable scope condition.
+
 
 ## Electronic fields
 

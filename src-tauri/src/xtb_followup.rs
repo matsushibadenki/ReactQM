@@ -10,6 +10,29 @@ pub enum Decision {
     NoBudget,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeIssue {
+    Charge,
+    Spin,
+    AtomCount,
+    Elements,
+}
+
+pub fn scope_issue(document: &Document) -> Option<ScopeIssue> {
+    if document.charge != 0 {
+        Some(ScopeIssue::Charge)
+    } else if document.spin != 0 {
+        Some(ScopeIssue::Spin)
+    } else if !(2..=16).contains(&document.atoms.len()) {
+        Some(ScopeIssue::AtomCount)
+    } else if document.atoms.iter().any(|atom| atom.atomic_number > 10) {
+        Some(ScopeIssue::Elements)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -23,11 +46,7 @@ pub struct Policy {
 
 impl Policy {
     fn decide(&self, document: &Document) -> Decision {
-        if document.charge != 0
-            || document.spin != 0
-            || !(2..=16).contains(&document.atoms.len())
-            || document.atoms.iter().any(|atom| atom.atomic_number > 10)
-        {
+        if scope_issue(document).is_some() {
             Decision::OutOfScope
         } else if self.max_force_ev_per_angstrom <= 0.30 {
             Decision::BelowThreshold
@@ -92,7 +111,7 @@ pub fn from_history(
     budget: u8,
     revision: u64,
 ) -> Result<JobRequest, String> {
-    let project = store.restore(id)?;
+    let project = store.restore_checked(id)?;
     let source = project
         .calculation
         .filter(|job| job.method == crate::settings::SCREENING && job.xtb_followup.is_none())

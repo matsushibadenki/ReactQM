@@ -161,6 +161,8 @@ def corrupt(job_dir, dataset, report, mutation):
         elif mutation == "gradient_direction":
             gradient = artifact["gradient"]
             gradient[...] = -gradient[...]
+        elif mutation == "xtb_force":
+            artifact["gradient"][0, 2] += .1
         elif mutation == "refinement_energy":
             artifact["refinement/energies_hartree"][1] += .01
         elif mutation == "refinement_geometry":
@@ -209,6 +211,9 @@ def workflow_mutations(result):
         return ["species_gibbs", "species_delta"]
     if result.get("refinement"):
         return ["refinement_energy", "refinement_geometry", "refinement_baseline", "refinement_order"]
+    if ("xtb_max_force" in result
+            or result.get("xtb_followup", {}).get("dft_max_force_ev_per_angstrom") is not None):
+        return ["xtb_force"]
     return []
 
 

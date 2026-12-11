@@ -121,7 +121,7 @@ h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .job-record-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; overflow-wrap: anywhere; }
 .job-record-title strong { font-size: 14px; }
 .job-record-title span { color: #657080; }
-.history-thermal-conditions, .history-thermal-conditions + small { display: block; font-size: 11px; line-height: 1.4; text-wrap: pretty; }
+.history-workflow-condition, .history-workflow-condition + small { display: block; font-size: 11px; line-height: 1.4; text-wrap: pretty; }
 .job-record-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-top: 6px; color: #657080; }
 .job-record-meta .job-status { font-size: 11px; }
 .job-record details { margin-top: 6px; }
@@ -391,7 +391,9 @@ main { padding-top: 0; }
 }
 .ts-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 10px; }
 .ts-heading :is(h3, h4) { margin: 0; font-size: 17px; }
-.ts-heading span, .ts-modes > div, .transition-result th, .ts-diagnostics { font-size: 12px; color: var(--ts-muted); }
+.ts-heading > span, .ts-modes > div, .transition-result th, .ts-diagnostics { font-size: 12px; color: var(--ts-muted); }
+.xtb-decision dl { margin-block: 8px; }
+.xtb-decision dl > div { padding-block: 6px; border-color: var(--ts-rule); }
 .transition-result .ts-verdict { margin: 6px 0 12px; display: flex; align-items: baseline; gap: 6px; color: var(--ts-warn); font-size: 13px; font-weight: 600; text-wrap: pretty; }
 .transition-result .ts-verdict[data-confirmed=true] { color: var(--ts-ok); }
 .ts-modes { border-block-start: 1px solid var(--ts-rule); padding-block: 9px; }
