@@ -394,6 +394,9 @@ main { padding-top: 0; }
 .ts-heading > span, .ts-modes > div, .transition-result th, .ts-diagnostics { font-size: 12px; color: var(--ts-muted); }
 .method-decision dl { margin-block: 8px; }
 .method-decision dl > div { padding-block: 6px; border-color: var(--ts-rule); }
+.atom-force-table { width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.atom-force-table :is(th, td) { padding: 4px 2px; text-align: end; }
+.atom-force-table th:first-child { text-align: start; white-space: nowrap; }
 .transition-result .ts-verdict { margin: 6px 0 12px; display: flex; align-items: baseline; gap: 6px; color: var(--ts-warn); font-size: 13px; font-weight: 600; text-wrap: pretty; }
 .transition-result .ts-verdict[data-confirmed=true] { color: var(--ts-ok); }
 .ts-modes { border-block-start: 1px solid var(--ts-rule); padding-block: 9px; }

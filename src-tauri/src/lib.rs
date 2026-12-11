@@ -309,7 +309,12 @@ async fn start_mace_reference(
             budget,
             expected_revision,
             warnings_only.unwrap_or(false),
-        )?;
+        )
+        .inspect_err(|error| {
+            if error == "artifact_invalid" {
+                let _ = app.emit("job-history-changed", ());
+            }
+        })?;
         if requests.is_empty() {
             return Err("mace_reference_no_warning".into());
         };

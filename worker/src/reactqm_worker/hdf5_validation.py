@@ -230,6 +230,8 @@ def validate(directory, coordinates, *, grid=False):
         read("coordinates", geometry, "angstrom", coordinates)
         if mace:
             read("forces", geometry, "eV/angstrom", mace["forces_ev_per_angstrom"])
+            if "diagnostics" in mace and json.loads(artifact.attrs["diagnostics_json"]) != mace["diagnostics"]:
+                raise ValueError("MACE candidate diagnostics")
         scalar_only = any(key in result for key in (
             "solution", "solution_path", "dynamics", "refinement",
             "stoichiometry", "escalation",
@@ -292,6 +294,8 @@ def validate(directory, coordinates, *, grid=False):
                           result["mace_reference"]["forces_ev_per_angstrom"])
             if not np.allclose(forces, -gradient * units.Hartree / units.Bohr, rtol=1e-10, atol=1e-10):
                 raise ValueError("MACE reference forces and DFT gradient")
+            if json.loads(artifact["mace_reference"].attrs["selection_json"]) != request["mace_reference"]:
+                raise ValueError("MACE reference selection")
         if report := result.get("neb"):
             images = report["images"]
             shape = (len(images), *geometry)

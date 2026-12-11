@@ -324,6 +324,72 @@ struct MethodDecisionEvidence: Decodable {
     var stopped: Bool { ["no_budget", "below_threshold", "out_of_scope"].contains(decision) }
 }
 
+struct MaceReferenceEvidence: Decodable {
+    let restore, capture: String
+    let labels: [String]
+    let forces: [[String]]
+}
+
+func checkReferenceQueue(_ args: [String]) throws {
+    guard args.count >= 3, let pid = pid_t(args[1]) else { throw CheckFailure.invalidArguments }
+    let root = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(root, 1)
+    NSRunningApplication(processIdentifier: pid)?.activate()
+    switch args[2] {
+    case "reference-submit":
+        guard args.count == 6, let budget = Int(args[3]), (1...2).contains(budget) else {
+            throw CheckFailure.invalidArguments
+        }
+        try waitFor("paused reference queue") { find(root, role: "AXButton", label: "待機列を再開") != nil }
+        for label in args.dropFirst(4) {
+            try pressElement(root, label: label, role: "AXCheckBox")
+        }
+        if budget == 1 {
+            try pressElement(root, label: "警告のある構造のみ", role: "AXCheckBox")
+        } else {
+            try pressElement(root, label: "計算件数の上限", role: "AXPopUpButton")
+            try pressElement(root, label: args[3], role: "AXMenuItem")
+            try waitFor("committed reference budget") {
+                guard let menu = find(root, role: "AXPopUpButton", label: "計算件数の上限") else { return false }
+                return attribute(menu, "AXValue") as? String == args[3]
+            }
+        }
+        try pressElement(root, label: "MACE参照計算 · 待機列に追加")
+        try waitFor("queued reference rankings", timeout: 90) {
+            (1...budget).allSatisfy { find(root, role: "AXStaticText", label: "MACE参照計算 #\($0)") != nil }
+        }
+    case "reference-resume":
+        try pressElement(root, label: "待機列を再開")
+    case "reference-result":
+        guard args.count == 4 else { throw CheckFailure.invalidArguments }
+        let data = try JSONDecoder().decode(MaceReferenceEvidence.self, from: Data(args[3].utf8))
+        try pressElement(root, label: data.restore)
+        try waitFor("restored reference selection", timeout: 45) {
+            let heading = find(root, role: "AXHeading", label: "MACE参照計算")
+            return heading != nil && data.labels.allSatisfy { find(root, role: "AXStaticText", label: $0) != nil }
+        }
+        for (index, vector) in data.forces.enumerated() {
+            let atom = "原子 \(index + 1)"
+            if index > 0 {
+                try pressElement(root, label: "DFT参照力", role: "AXPopUpButton")
+                try pressElement(root, label: atom, role: "AXMenuItem")
+            }
+            try waitFor("DFT reference force for " + atom) {
+                guard let table = find(root, role: "AXTable", label: "DFT参照力") else { return false }
+                return tableRowMatches(table, label: "eV/Å", cells: ["X", "Y", "Z"])
+                    && tableRowMatches(table, label: atom, cells: vector)
+            }
+        }
+        if let directory = ProcessInfo.processInfo.environment["REACTQM_MACE_REFERENCE_CAPTURE_DIR"] {
+            try capturePathWindow(root, directory: directory, filename: "\(data.capture).png",
+                                  target: find(root, role: "AXTable", label: "DFT参照力"))
+        }
+        try pressElement(root, label: "プロジェクトを保存")
+    default:
+        throw CheckFailure.invalidArguments
+    }
+}
+
 func checkMethodDecision(_ root: AXUIElement, evidence: MethodDecisionEvidence, captureKey: String) throws {
     try waitFor("restored method decision and reference values") {
         guard find(root, role: "AXHeading", label: evidence.title) != nil else { return false }
@@ -599,6 +665,8 @@ do {
         dumpWindow(root)
     } else if CommandLine.arguments.count > 2, CommandLine.arguments[2] == "rates" {
         try checkRates(CommandLine.arguments)
+    } else if CommandLine.arguments.count > 2, CommandLine.arguments[2].hasPrefix("reference-") {
+        try checkReferenceQueue(CommandLine.arguments)
     } else if CommandLine.arguments.count > 2, ["barriers", "invalid-barriers"].contains(CommandLine.arguments[2]) {
         try checkBarriers(CommandLine.arguments)
     } else {

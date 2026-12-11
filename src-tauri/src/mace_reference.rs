@@ -77,7 +77,7 @@ pub fn from_history(
     let mut candidates = Vec::new();
     let mut eligible = false;
     for id in ids {
-        let project = store.restore(&id)?;
+        let project = store.restore_checked(&id)?;
         let document = project.document.ok_or("mace_reference_selection")?;
         let diagnostics = project
             .calculation

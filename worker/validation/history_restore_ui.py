@@ -269,6 +269,98 @@ def escalation_evidence(directory):
             "reason": reason, "values": values, "provenance": provenance}
 
 
+def mace_reference_evidence(workspace, job, name, selection):
+    from ase import units
+
+    source = workspace / "jobs" / selection["source_job"]
+    with h5py.File(source / "result.h5") as h5:
+        coordinates = h5["coordinates"][:]
+        diagnostics = json.loads(h5.attrs["diagnostics_json"])
+    with h5py.File(workspace / "jobs" / job / "result.h5") as h5:
+        np.testing.assert_allclose(h5["coordinates"][:], coordinates, rtol=0, atol=1e-12)
+        forces = -h5["gradient"][:] * units.Hartree / units.Bohr
+        np.testing.assert_allclose(h5["mace_reference/forces"][:], forces, rtol=1e-10, atol=1e-10)
+        assert json.loads(h5["mace_reference"].attrs["selection_json"]) == selection
+    assert selection["max_disagreement"] == diagnostics["disagreement"]["max_force_ev_per_angstrom"]
+    if warning := selection.get("warning_v1"):
+        assert warning == {key: diagnostics[key] for key in ("minimum_ratio", "connectivity_ratio")}
+    rank, budget = selection["rank"], selection["budget"]
+    labels = ["small／medium間の最大力差が大きい順",
+              f"{selection['max_disagreement']:.3f} eV/Å", f"{rank}/{budget}", selection["source_job"]]
+    if warning:
+        labels.extend([f"{warning['minimum_ratio']:.3f}", f"{warning['connectivity_ratio']:.3f}"])
+        assert warning["minimum_ratio"] >= .80 and warning["connectivity_ratio"] <= 1.20
+        labels.append("モデル間の最大力差 > 0.50 eV/Å")
+    return {
+        "restore": f"検証して結果を復元: {name} · MACE参照計算 #{rank} · {job[:8]}",
+        "labels": labels, "capture": f"budget-{budget}-rank-{rank}",
+        "forces": [[f"{value:.6f}".replace("-0.000000", "0.000000") for value in vector] for vector in forces],
+    }
+
+
+def check_mace_reference_queue(source, root, ax):
+    with sqlite3.connect(source / "jobs.sqlite3") as db:
+        rows = db.execute("SELECT id,name,request_json FROM jobs WHERE status='succeeded' ORDER BY sequence").fetchall()
+    candidates = []
+    for job, name, request in rows:
+        if json.loads(request)["method"] != "MACE-OFF23":
+            continue
+        with h5py.File(source / "jobs" / job / "result.h5") as h5:
+            diagnostics = json.loads(h5.attrs["diagnostics_json"])
+        score = diagnostics["disagreement"]["max_force_ev_per_angstrom"]
+        candidates.append((job, name, score))
+    assert len(candidates) == 2 and candidates[0][2] < candidates[1][2]
+    ids = [job for job, _, _ in candidates]
+    labels = [f"MACE候補を選択: {name} · {job[:8]}" for job, name, _ in candidates]
+    for budget in (1, 2):
+        with tempfile.TemporaryDirectory(dir=root, prefix=f"reference-budget-{budget}-") as temporary:
+            workspace = Path(temporary) / "workspace"
+            backup_workspace(source, workspace)
+            with sqlite3.connect(workspace / "jobs.sqlite3") as db:
+                db.execute("DELETE FROM jobs WHERE id NOT IN (?, ?)", ids)
+            with desktop_session(workspace, ids[1], candidates[1][1], f"reference-submit-{budget}", ax) as app:
+                with (workspace / "automation.log").open("wb") as output:
+                    subprocess.run([ax, str(app.pid), "reference-submit", str(budget), *labels],
+                                   stdout=output, stderr=subprocess.STDOUT, check=True, timeout=150)
+                with sqlite3.connect(workspace / "jobs.sqlite3") as db:
+                    queued = db.execute("SELECT id,name,request_json FROM jobs WHERE status='queued' ORDER BY sequence").fetchall()
+                    assert db.execute("SELECT value FROM catalog_meta WHERE key='queue_paused'").fetchone() == ("1",)
+                assert len(queued) == budget
+                for rank, (_, _, data) in enumerate(queued, 1):
+                    selection = json.loads(data)["mace_reference"]
+                    assert (selection["source_job"], selection["rank"], selection["budget"]) == (ids[-rank], rank, budget)
+                    assert bool(selection.get("warning_v1")) == (budget == 1)
+
+            with desktop_session(workspace, queued[0][0], queued[0][1], f"reference-run-{budget}", ax) as app:
+                with (workspace / "automation.log").open("wb") as output:
+                    subprocess.run([ax, str(app.pid), "reference-resume"], stdout=output,
+                                   stderr=subprocess.STDOUT, check=True, timeout=60)
+                    deadline = time.monotonic() + 120
+                    with sqlite3.connect(workspace / "jobs.sqlite3") as db:
+                        for job, name, data in queued:
+                            while time.monotonic() < deadline:
+                                status, error = db.execute("SELECT status,error FROM jobs WHERE id=?", (job,)).fetchone()
+                                if status == "succeeded":
+                                    break
+                                if status not in ("queued", "running"):
+                                    raise RuntimeError(f"Reference job {job} ended in {status}: {error}")
+                                time.sleep(.2)
+                            else:
+                                raise TimeoutError(f"Reference job {job}")
+                            evidence = mace_reference_evidence(workspace, job, name, json.loads(data)["mace_reference"])
+                            subprocess.run([ax, str(app.pid), "reference-result", json.dumps(evidence)],
+                                           stdout=output, stderr=subprocess.STDOUT, check=True, timeout=150)
+                            saved = workspace / "workspace.json"
+                            save_deadline = time.monotonic() + 10
+                            while time.monotonic() < save_deadline:
+                                if saved.exists() and json.loads(saved.read_bytes())["project"]["calculation"]["job_id"] == job:
+                                    break
+                                time.sleep(.1)
+                            else:
+                                raise TimeoutError(f"Saving reference result {job}")
+            print(f"macOS MACE reference queue: budget {budget}, {len(queued)} results passed", flush=True)
+
+
 @contextmanager
 def desktop_session(workspace, job_id, name, outcome, ax):
     executable = PROBE.parents[1] / "reactqm"
@@ -461,6 +553,7 @@ def configure(parser):
     filters.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")
     filters.add_argument("--mace-reference-only", action="store_true", help="Only run MACE DFT reference results")
     filters.add_argument("--escalation-only", action="store_true", help="Check correlated decisions from real MACE and DFT references")
+    filters.add_argument("--reference-queue-only", action="store_true", help="Submit real MACE candidates from macOS history, resume and restore")
 
 
 def main():
@@ -477,6 +570,8 @@ def main():
         raise SystemExit("--mace-reference-only requires the mace suite")
     if args.escalation_only and args.suite != "mace":
         raise SystemExit("--escalation-only requires the mace suite")
+    if args.reference_queue_only and args.suite != "mace":
+        raise SystemExit("--reference-queue-only requires the mace suite")
     report_filter = "mace_reference" if args.mace_reference_only else "escalation" if args.escalation_only else None
     build_probes(args.suite, args.only_probe)
     run("npm", "run", "tauri", "--", "build", "--debug", "--no-bundle")
@@ -495,8 +590,12 @@ def main():
                 workspaces.append((saved, label))
         for iteration in range(1, args.repeat + 1):
             print(f"macOS history UI sweep {iteration}/{args.repeat}: {args.suite}", flush=True)
-            if not args.rates_only:
+            if not args.rates_only and not args.reference_queue_only:
                 check_workspaces(workspaces, root, ax, report_filter)
+            if args.reference_queue_only or (args.suite in ("mace", "all") and not report_filter):
+                for source, label in workspaces:
+                    if label == "mace_probe":
+                        check_mace_reference_queue(source, root, ax)
             if args.rates_only or not args.only_probe:
                 for source, label in workspaces:
                     if label == "rate_probe":

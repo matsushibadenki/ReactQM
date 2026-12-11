@@ -66,9 +66,10 @@ export function MaceDetails({ report, locale, jobId, atomCount, revision, engine
   </section>;
 }
 
-export function AtomForce({ locale, jobId, atomCount, revision }: { locale: Locale; jobId: string; atomCount: number; revision: number }) {
+export function AtomForce({ locale, jobId, atomCount, revision, label = labels[locale].force }: {
+  locale: Locale; jobId: string; atomCount: number; revision: number; label?: string;
+}) {
   const t = messages[locale];
-  const label = labels[locale].force;
   const [index, setIndex] = useState(0);
   const [force, setForce] = useState<{ index: number; vector: [number, number, number] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -81,12 +82,15 @@ export function AtomForce({ locale, jobId, atomCount, revision }: { locale: Loca
   }, [index, revision, jobId]);
 
   return <div>
-    <label>{label} <select value={index} onChange={event => { setError(null); setIndex(Number(event.target.value)); }}>
+    <label>{label} <select aria-label={label} value={index} onChange={event => { setError(null); setIndex(Number(event.target.value)); }}>
       {Array.from({ length: atomCount }, (_, i) => <option key={i} value={i}>{t.atomLabel} {i + 1}</option>)}
     </select></label>
-    {force?.index === index ? <dl aria-label={label}>
-      {force.vector.map((value, axis) => <div key={axis}><dt>{'XYZ'[axis]}</dt><dd>{value.toFixed(6)} eV/Å</dd></div>)}
-    </dl> : null}
+    {force?.index === index ? <table className="atom-force-table" aria-label={label}>
+      <thead><tr><th scope="col">eV/Å</th><th scope="col">X</th><th scope="col">Y</th><th scope="col">Z</th></tr></thead>
+      <tbody><tr><th scope="row">{t.atomLabel} {index + 1}</th>
+        {force.vector.map((value, axis) => <td key={axis}>{value.toFixed(6).replace('-0.000000', '0.000000')}</td>)}
+      </tr></tbody>
+    </table> : null}
     {error ? <p role="alert">{errorMessage(error, locale)}</p> : null}
   </div>;
 }

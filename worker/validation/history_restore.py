@@ -163,6 +163,15 @@ def corrupt(job_dir, dataset, report, mutation):
             gradient[...] = -gradient[...]
         elif mutation == "xtb_force":
             artifact["gradient"][0, 2] += .1
+        elif mutation == "mace_diagnostics":
+            diagnostics = json.loads(artifact.attrs["diagnostics_json"])
+            diagnostics["minimum_ratio"] += .01
+            artifact.attrs["diagnostics_json"] = json.dumps(diagnostics)
+        elif mutation == "mace_reference_selection":
+            group = artifact["mace_reference"]
+            selection = json.loads(group.attrs["selection_json"])
+            selection["max_disagreement"] += .01
+            group.attrs["selection_json"] = json.dumps(selection)
         elif mutation == "refinement_energy":
             artifact["refinement/energies_hartree"][1] += .01
         elif mutation == "refinement_geometry":
@@ -217,7 +226,9 @@ def workflow_mutations(result):
     if result.get("refinement"):
         return ["refinement_energy", "refinement_geometry", "refinement_baseline", "refinement_order"]
     if result.get("mace_reference"):
-        return ["gradient_direction"]
+        return ["gradient_direction", "mace_reference_selection"]
+    if result.get("mace", {}).get("diagnostics"):
+        return ["mace_diagnostics"]
     if ("xtb_max_force" in result
             or result.get("xtb_followup", {}).get("dft_max_force_ev_per_angstrom") is not None):
         return ["xtb_force"]
