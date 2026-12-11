@@ -189,6 +189,11 @@ def corrupt(job_dir, dataset, report, mutation):
             else:
                 summary["temperature_kelvin"] += 10
             record[()] = json.dumps(summary)
+        elif report == "escalation":
+            group = artifact["escalation"]
+            policy = json.loads(group.attrs["report_json"])
+            policy["policy_v1"]["max_force_difference"] += .01
+            group.attrs["report_json"] = json.dumps(policy)
         else:
             artifact[report].attrs.modify("report_json", "{}")
     receipt_path = job_dir / "completion.json"
@@ -211,6 +216,8 @@ def workflow_mutations(result):
         return ["species_gibbs", "species_delta"]
     if result.get("refinement"):
         return ["refinement_energy", "refinement_geometry", "refinement_baseline", "refinement_order"]
+    if result.get("mace_reference"):
+        return ["gradient_direction"]
     if ("xtb_max_force" in result
             or result.get("xtb_followup", {}).get("dft_max_force_ev_per_angstrom") is not None):
         return ["xtb_force"]

@@ -219,8 +219,54 @@ def xtb_followup_evidence(directory):
             values.update({"全エネルギー · DFT": f"{h5['energy'][()]:.10f} Eh",
                            "最大力 · DFT": f"{maximum_force(h5):.3f} eV/Å"})
             provenance.append(f"PySCF {h5.attrs['pyscf_version']}")
-    return {"decision": decision, "verdict": verdict, "reason": reason,
+    return {"decision": decision, "verdict": verdict, "title": verdict, "reason": reason,
             "values": values, "provenance": provenance}
+
+
+def escalation_evidence(directory):
+    from pyscf import gto
+
+    request = json.loads((directory / "input.json").read_bytes())
+    policy = request["escalation"]
+    with h5py.File(directory.with_name(policy["dft_job"]) / "result.h5") as dft:
+        reference = dft["mace_reference/forces"][:]
+        reference_energy = dft["energy"][()]
+        coordinates = dft["coordinates"][:]
+    with h5py.File(directory.with_name(policy["mace_job"]) / "result.h5") as mace:
+        predicted = mace["forces"][:]
+        # PySCF converts its internal bohr coordinates back to angstrom.
+        np.testing.assert_allclose(coordinates, mace["coordinates"][:], rtol=0, atol=1e-12)
+    gap = np.linalg.norm(reference - predicted, axis=1).max()
+    atoms = [atom["atomic_number"] for atom in request["document"]["atoms"]]
+    orbitals = gto.M(atom=list(zip(atoms, coordinates, strict=True)), unit="Angstrom",
+                     basis="def2-svp", verbose=0).nao_nr()
+    budget = policy["budget"]
+    if budget == 0:
+        method, label, cost = "no_budget", "停止・予算なし", 0
+        reason = "MP2には予算が最低1単位必要"
+    elif gap > 2.0 and orbitals <= 32 and budget >= 3:
+        method, label, cost = "ccsdt", "CCSD(T)", 3
+        reason = "力差2.00 eV/Å超・基底関数32以下・予算3単位"
+    else:
+        method, label, cost = "mp2", "MP2", 1
+        assert gap > 2.0 and orbitals <= 32 and budget < 3
+        reason = "CCSD(T)には予算3単位が必要"
+    assert gap > .50 and policy["decision"] == method and policy["orbitals"] == orbitals
+    assert policy["dft_energy_hartree"] == reference_energy
+    np.testing.assert_allclose(policy["max_force_difference"], gap, rtol=1e-10, atol=1e-10)
+
+    values = {"MACEとDFTの最大力差": f"{gap:.3f} eV/Å", "基底関数数": str(orbitals),
+              "予算（計算単位）": f"{cost}/{budget}"}
+    provenance = ["判定ルール v1", f"PBE0 / def2-SVP · {reference_energy:.10f} Eh",
+                  f'DFT {policy["dft_job"]}', f'MACE {policy["mace_job"]}']
+    with h5py.File(directory / "result.h5") as h5:
+        if cost:
+            values[f"全エネルギー · {label}"] = f"{h5['energy'][()]:.10f} Eh"
+            provenance.append(f"PySCF {h5.attrs['pyscf_version']}")
+        else:
+            assert h5["energy"][()] == reference_energy
+    return {"decision": method, "verdict": label, "title": f"{label} / def2-SVP" if cost else label,
+            "reason": reason, "values": values, "provenance": provenance}
 
 
 @contextmanager
@@ -276,6 +322,9 @@ def check_case(workspace, job_id, name, energy, outcome, ax):
                 if result.get("xtb_followup"):
                     mode = "xtb-followup"
                     expected_labels.append(json.dumps(xtb_followup_evidence(workspace / "jobs" / job_id)))
+                if result.get("escalation"):
+                    mode = "escalation"
+                    expected_labels.append(json.dumps(escalation_evidence(workspace / "jobs" / job_id)))
                 if result.get("solution"):
                     mode = "solution"
                     with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
@@ -411,6 +460,7 @@ def configure(parser):
     filters.add_argument("--solution-path-only", dest="only_probe", action="store_const", const="solution_path_probe", help="Generate and check the extended PCM path fixture")
     filters.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")
     filters.add_argument("--mace-reference-only", action="store_true", help="Only run MACE DFT reference results")
+    filters.add_argument("--escalation-only", action="store_true", help="Check correlated decisions from real MACE and DFT references")
 
 
 def main():
@@ -425,6 +475,9 @@ def main():
         raise SystemExit("--neb-only requires the core suite")
     if args.mace_reference_only and args.suite != "mace":
         raise SystemExit("--mace-reference-only requires the mace suite")
+    if args.escalation_only and args.suite != "mace":
+        raise SystemExit("--escalation-only requires the mace suite")
+    report_filter = "mace_reference" if args.mace_reference_only else "escalation" if args.escalation_only else None
     build_probes(args.suite, args.only_probe)
     run("npm", "run", "tauri", "--", "build", "--debug", "--no-bundle")
     with tempfile.TemporaryDirectory(prefix="reactqm-history-ui-") as temporary:
@@ -443,14 +496,14 @@ def main():
         for iteration in range(1, args.repeat + 1):
             print(f"macOS history UI sweep {iteration}/{args.repeat}: {args.suite}", flush=True)
             if not args.rates_only:
-                check_workspaces(workspaces, root, ax, args.mace_reference_only)
+                check_workspaces(workspaces, root, ax, report_filter)
             if args.rates_only or not args.only_probe:
                 for source, label in workspaces:
                     if label == "rate_probe":
                         check_rate_comparisons(source, root, ax)
 
 
-def check_workspaces(workspaces, root, ax, reference_only=False):
+def check_workspaces(workspaces, root, ax, report_filter=None):
     selected = 0
     for source, label in workspaces:
         with sqlite3.connect(source / "jobs.sqlite3") as db:
@@ -459,7 +512,7 @@ def check_workspaces(workspaces, root, ax, reference_only=False):
             raise RuntimeError(f"No successful fixtures in {label}")
         for job_id, name in jobs:
             result = json.loads((source / "jobs" / job_id / "result.json").read_bytes())
-            if reference_only and result.get("mace_reference") is None:
+            if report_filter and result.get(report_filter) is None:
                 continue
             selected += 1
             dataset, report = mutation_targets(result)

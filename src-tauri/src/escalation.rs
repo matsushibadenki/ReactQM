@@ -13,6 +13,14 @@ pub enum Decision {
     NoBudget,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CcsdtLimit {
+    ForceDifference,
+    Orbitals,
+    Budget,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
@@ -39,6 +47,18 @@ fn orbitals(document: &Document) -> usize {
 }
 
 impl Input {
+    pub fn ccsdt_limit(&self) -> Option<CcsdtLimit> {
+        if self.max_force_difference <= 2.0 {
+            Some(CcsdtLimit::ForceDifference)
+        } else if self.orbitals > 32 {
+            Some(CcsdtLimit::Orbitals)
+        } else if self.budget < 3 {
+            Some(CcsdtLimit::Budget)
+        } else {
+            None
+        }
+    }
+
     pub fn decide(&self, document: &Document) -> Decision {
         let electrons = document
             .atoms
@@ -58,7 +78,7 @@ impl Input {
             Decision::BelowThreshold
         } else if self.budget == 0 {
             Decision::NoBudget
-        } else if self.max_force_difference > 2.0 && self.orbitals <= 32 && self.budget >= 3 {
+        } else if self.ccsdt_limit().is_none() {
             Decision::Ccsdt
         } else {
             Decision::Mp2
@@ -118,10 +138,10 @@ pub fn from_history(
     budget: u8,
     revision: u64,
 ) -> Result<JobRequest, String> {
-    let reference = store.restore(id)?;
+    let reference = store.restore_checked(id)?;
     let result = reference.calculation.ok_or("escalation_source")?;
     let report = result.mace_reference.ok_or("escalation_source")?;
-    let source = store.restore(&report.selection.source_job)?;
+    let source = store.restore_checked(&report.selection.source_job)?;
     let document = reference.document.ok_or("escalation_source")?;
     if source.document.as_ref() != Some(&document) {
         return Err("escalation_source".into());

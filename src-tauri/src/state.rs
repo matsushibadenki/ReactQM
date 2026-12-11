@@ -75,6 +75,7 @@ pub struct WorkspaceSnapshot {
     pub manual_bonds: bool,
     pub mace_scope_error: Option<&'static str>,
     pub xtb_scope_issue: Option<crate::xtb_followup::ScopeIssue>,
+    pub escalation_ccsdt_limit: Option<crate::escalation::CcsdtLimit>,
     pub name: String,
     pub formula: String,
     pub charge: i32,
@@ -202,6 +203,12 @@ impl Workspace {
             manual_bonds: doc.is_some_and(|doc| doc.bonds.is_some()),
             mace_scope_error: doc.and_then(|document| crate::mace::validate_scope(document).err()),
             xtb_scope_issue: doc.and_then(crate::xtb_followup::scope_issue),
+            escalation_ccsdt_limit: self
+                .project
+                .calculation
+                .as_ref()
+                .and_then(|result| result.escalation.as_ref())
+                .and_then(|report| report.policy_v1.ccsdt_limit()),
             atom_count: doc.map_or(0, |doc| doc.atoms.len()),
             name: doc.map_or_else(String::new, |doc| doc.name.clone()),
             formula: doc.map_or_else(String::new, |doc| doc.formula()),

@@ -286,8 +286,12 @@ def validate(directory, coordinates, *, grid=False):
             except OverflowError as error:
                 raise ValueError("stoichiometry/Gibbs energy overflow") from error
         if "mace_reference" in result:
-            read("mace_reference/forces", geometry, "eV/angstrom",
-                 result["mace_reference"]["forces_ev_per_angstrom"])
+            from ase import units
+
+            forces = read("mace_reference/forces", geometry, "eV/angstrom",
+                          result["mace_reference"]["forces_ev_per_angstrom"])
+            if not np.allclose(forces, -gradient * units.Hartree / units.Bohr, rtol=1e-10, atol=1e-10):
+                raise ValueError("MACE reference forces and DFT gradient")
         if report := result.get("neb"):
             images = report["images"]
             shape = (len(images), *geometry)

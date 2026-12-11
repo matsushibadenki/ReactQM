@@ -31,12 +31,6 @@ const resultLabels = {
   },
 };
 
-export const xtbDecisionComplete = {
-  en: 'Decision recorded',
-  ja: '判定完了',
-  'zh-CN': '判定已完成',
-};
-
 export function xtbDecision(policy: XtbPolicy, locale: Locale) {
   const t = labels[locale];
   return { dft: 'PBE0 / def2-SVP', out_of_scope: t.scope, below_threshold: t.low, no_budget: t.none }[policy.decision];
@@ -74,7 +68,7 @@ export function XtbResult({ report, energy, engineVersion, formula, scopeIssue, 
   const { policy_v1: policy, dft_max_force_ev_per_angstrom: dftForce } = report;
   const reason = policy.decision === 'dft' ? copy.advance
     : policy.decision === 'out_of_scope' && scopeIssue ? `${copy.scope[scopeIssue]} · ${formula}` : null;
-  return <section className="transition-result thermal-results xtb-decision">
+  return <section className="transition-result thermal-results method-decision">
     <div className="ts-heading"><h4>{xtbDecision(policy, locale)}</h4>
       <button type="button" className="info" aria-label={labels[locale].help}>ⓘ<span role="tooltip">{labels[locale].help}</span></button>
     </div>

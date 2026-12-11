@@ -316,18 +316,21 @@ func checkRefinement(_ root: AXUIElement, expected: String) throws {
     }
 }
 
-struct XtbFollowupEvidence: Decodable {
-    let decision, verdict: String
+struct MethodDecisionEvidence: Decodable {
+    let decision, verdict, title: String
     let reason: String?
     let values: [String: String]
     let provenance: [String]
+    var stopped: Bool { ["no_budget", "below_threshold", "out_of_scope"].contains(decision) }
 }
 
-func checkXtbFollowup(_ root: AXUIElement, evidence: XtbFollowupEvidence) throws {
-    try waitFor("restored GFN2-xTB decision and reference values") {
-        guard find(root, role: "AXHeading", label: evidence.verdict) != nil else { return false }
+func checkMethodDecision(_ root: AXUIElement, evidence: MethodDecisionEvidence, captureKey: String) throws {
+    try waitFor("restored method decision and reference values") {
+        guard find(root, role: "AXHeading", label: evidence.title) != nil else { return false }
         if let reason = evidence.reason, find(root, role: "AXStaticText", label: reason) == nil { return false }
-        if evidence.decision != "dft" && find(root, role: "AXStaticText", label: "全エネルギー · DFT") != nil {
+        if evidence.stopped && ["DFT", "MP2", "CCSD(T)"].contains(where: {
+            find(root, role: "AXStaticText", label: "全エネルギー · " + $0) != nil
+        }) {
             return false
         }
         return evidence.values.allSatisfy { label, value in
@@ -336,12 +339,12 @@ func checkXtbFollowup(_ root: AXUIElement, evidence: XtbFollowupEvidence) throws
         }
     }
     try pressElement(root, label: "計算記録", role: "AXDisclosureTriangle")
-    try waitFor("xTB source job and engine versions") {
+    try waitFor("method decision provenance") {
         evidence.provenance.allSatisfy { find(root, role: "AXStaticText", label: $0) != nil }
     }
-    if let directory = ProcessInfo.processInfo.environment["REACTQM_XTB_CAPTURE_DIR"] {
+    if let directory = ProcessInfo.processInfo.environment[captureKey] {
         try capturePathWindow(root, directory: directory, filename: "\(evidence.decision).png",
-                              target: find(root, role: "AXHeading", label: evidence.verdict))
+                              target: find(root, role: "AXHeading", label: evidence.title))
     }
 }
 
@@ -486,7 +489,7 @@ func checkSolutionIrc(_ root: AXUIElement, expected: String) throws {
 
 func check() throws {
     let args = CommandLine.arguments
-    guard (4...5).contains(args.count), let pid = pid_t(args[1]), ["valid", "invalid", "vibrations", "neb", "transition", "solution-irc", "solution", "thermal", "stoichiometry", "refinement", "xtb-followup"].contains(args[2]) else {
+    guard (4...5).contains(args.count), let pid = pid_t(args[1]), ["valid", "invalid", "vibrations", "neb", "transition", "solution-irc", "solution", "thermal", "stoichiometry", "refinement", "xtb-followup", "escalation"].contains(args[2]) else {
         throw CheckFailure.invalidArguments
     }
     let root = AXUIElementCreateApplication(pid)
@@ -500,17 +503,17 @@ func check() throws {
         find(root, role: "AXHeading", label: "H₂O") != nil
         && find(root, role: "AXStaticText", label: "結果なし") != nil
     }
-    let xtb: XtbFollowupEvidence?
-    if args[2] == "xtb-followup" {
+    let methodDecision: MethodDecisionEvidence?
+    if ["xtb-followup", "escalation"].contains(args[2]) {
         guard args.count == 5 else { throw CheckFailure.invalidArguments }
-        let evidence = try JSONDecoder().decode(XtbFollowupEvidence.self, from: Data(args[4].utf8))
-        try waitFor("xTB follow-up verdict in history") {
+        let evidence = try JSONDecoder().decode(MethodDecisionEvidence.self, from: Data(args[4].utf8))
+        try waitFor("method verdict in history") {
             find(root, role: "AXStaticText", label: evidence.verdict) != nil
-                && find(root, role: "AXStaticText", label: evidence.decision == "dft" ? "収束済み" : "判定完了") != nil
+                && find(root, role: "AXStaticText", label: evidence.stopped ? "判定完了" : "収束済み") != nil
         }
-        xtb = evidence
+        methodDecision = evidence
     } else {
-        xtb = nil
+        methodDecision = nil
     }
     try press("検証して結果を復元")
     let restoreStarted = ProcessInfo.processInfo.systemUptime
@@ -545,8 +548,9 @@ func check() throws {
         guard args.count == 5 else { throw CheckFailure.invalidArguments }
         try checkRefinement(root, expected: args[4])
     }
-    if let xtb {
-        try checkXtbFollowup(root, evidence: xtb)
+    if let methodDecision {
+        try checkMethodDecision(root, evidence: methodDecision,
+                                captureKey: args[2] == "escalation" ? "REACTQM_ESCALATION_CAPTURE_DIR" : "REACTQM_XTB_CAPTURE_DIR")
     }
     if args[2] == "solution" {
         guard args.count == 5 else { throw CheckFailure.invalidArguments }
