@@ -161,6 +161,17 @@ def corrupt(job_dir, dataset, report, mutation):
         elif mutation == "gradient_direction":
             gradient = artifact["gradient"]
             gradient[...] = -gradient[...]
+        elif mutation == "refinement_energy":
+            artifact["refinement/energies_hartree"][1] += .01
+        elif mutation == "refinement_geometry":
+            artifact["refinement/geometries"][0, 0, 0] += .05
+        elif mutation == "refinement_baseline":
+            group = artifact["refinement"]
+            baseline = json.loads(group.attrs["baseline_json"])
+            baseline["energies_hartree"][1] += .01
+            group.attrs["baseline_json"] = json.dumps(baseline)
+        elif mutation == "refinement_order":
+            artifact["refinement"].attrs["species_order"] = "product, reactant, saddle"
         elif mutation == "nonfinite":
             if np.issubdtype(data.dtype, np.floating):
                 data[(0,) * data.ndim] = np.nan
@@ -191,11 +202,13 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def thermochemistry_mutations(result):
+def workflow_mutations(result):
     if thermal := result.get("thermochemistry"):
         return ["thermal_gibbs", "thermal_temperature"] + (["thermal_pcm"] if thermal.get("solvent") else [])
     if result.get("stoichiometry"):
         return ["species_gibbs", "species_delta"]
+    if result.get("refinement"):
+        return ["refinement_energy", "refinement_geometry", "refinement_baseline", "refinement_order"]
     return []
 
 
@@ -209,7 +222,7 @@ def check_workspace(workspace, label):
         result = json.loads((workspace / "jobs" / job / "result.json").read_bytes())
         dataset, report = mutation_targets(result)
         mutations = ["shape", "unit", "value", "nonfinite"] + (["report"] if report else [])
-        mutations += thermochemistry_mutations(result)
+        mutations += workflow_mutations(result)
         if result.get("solution"):
             mutations += ["minimum_verdict", "hessian_value", "solution_position"]
         if result.get("optimization", {}).get("gradient_sha256"):
@@ -231,7 +244,8 @@ def check_workspace(workspace, label):
 
 
 SUITES = {
-    "core": (), "extended": ("settings_probe", "stoichiometry_probe", "solution_path_probe", "solution_probe", "rate_probe"),
+    "core": (),
+    "extended": ("settings_probe", "stoichiometry_probe", "solution_path_probe", "solution_probe", "rate_probe", "refinement_probe"),
     "mace": ("mace_probe",),
 }
 

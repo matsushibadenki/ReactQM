@@ -291,7 +291,7 @@ The history selector projects temperature, standard state, solvent and entropy m
 
 ## Correlated electronic refinement
 
-A verified IRC-connected singlet transition and its CI-NEB source provide fixed reactant, product and saddle geometries. Rust snapshots original method, engine, source identities and three electronic energies in the refinement input. The bounded PySCF Worker performs independent all-electron RHF and MP2 or CCSD plus perturbative triples calculations on each geometry, retaining the correlated, reference and triples energies with HDF5 provenance. The result contains no correlated gradient or thermal corrections. Rust validates the echoed baseline and the saved result before the WebView derives both barrier differences.
+A verified IRC-connected singlet transition and its CI-NEB source provide fixed reactant, product and saddle geometries. Rust snapshots original method, engine, source identities and three electronic energies in the refinement input. The bounded PySCF Worker performs independent all-electron RHF and MP2 or CCSD plus perturbative triples calculations on each geometry, retaining the correlated, reference and triples energies with HDF5 provenance. On checked restore, Rust verifies the echoed baseline against the input. The HDF5 validator also checks the baseline, species order, method, reference, orbital count, energy arrays and fixed geometries. The WebView displays both directional electronic barriers and their signed changes.
 
 ## Molecular dynamics
 

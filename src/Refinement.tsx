@@ -35,20 +35,30 @@ const hartreeToKjMol = 2625.499639;
 export function RefinementComparison({ report, basis, locale }: { report: RefinementReport; basis: string; locale: Locale }) {
   const t = messages[locale];
   const barrier = (energies: RefinementReport['energies_hartree'], i: number) => (energies[2] - energies[i]) * hartreeToKjMol;
-  const row = (label: string, value: (index: number) => number) => <tr><th scope="row">{label}</th><td>{value(0).toFixed(2)}</td><td>{value(1).toFixed(2)}</td></tr>;
-  return <section className="thermal-results">
-    <strong>{t.refinementTitle}</strong>
-    <table>
-      <thead><tr><th scope="col">{t.barrierElectronic} (kJ/mol)</th><th scope="col">{t.rateForward}</th><th scope="col">{t.rateReverse}</th></tr></thead>
+  const rows = [
+    { label: conditionLabel(report.baseline.settings), values: [0, 1].map(i => barrier(report.baseline.energies_hartree, i)) },
+    { label: `${refinementName(report.method)} / ${basis.toUpperCase()}`, values: [0, 1].map(i => barrier(report.energies_hartree, i)) },
+  ];
+  const changes = rows[1].values.map((value, i) => {
+    const formatted = (value - rows[0].values[i]).toFixed(2);
+    const rounded = Number(formatted);
+    if (rounded === 0) return '0.00';
+    return rounded > 0 ? '+' + formatted : formatted;
+  });
+  return <section className="transition-result thermal-results">
+    <div className="ts-heading"><h4>{t.refinementTitle}</h4><span>{t.barrierElectronic}</span></div>
+    <table aria-label={t.refinementTitle}>
+      <thead><tr><th scope="col">kJ/mol</th><th scope="col">{t.reactant} → TS</th><th scope="col">{t.product} → TS</th></tr></thead>
       <tbody>
-        {row(conditionLabel(report.baseline.settings), i => barrier(report.baseline.energies_hartree, i))}
-        {row(`${refinementName(report.method)} / ${basis.toUpperCase()}`, i => barrier(report.energies_hartree, i))}
-        {row(t.refinementDelta, i => barrier(report.energies_hartree, i) - barrier(report.baseline.energies_hartree, i))}
+        {rows.map(({ label, values }) => <tr key={label}><th scope="row">{label}</th>
+          <td>{values[0].toFixed(2)}</td><td>{values[1].toFixed(2)}</td>
+        </tr>)}
+        <tr><th scope="row">{t.refinementDelta}</th><td>{changes[0]}</td><td>{changes[1]}</td></tr>
       </tbody>
     </table>
-    <details><summary>{t.provenance}</summary>
+    <details><summary>{t.refinementTitle} · {t.details}</summary>
       <p>{t.refinementHelp}</p>
-      <p>PySCF {report.baseline.engine_version}</p>
+      <p>{conditionLabel(report.baseline.settings)} · PySCF {report.baseline.engine_version}</p>
       <code>TS {report.baseline.source_job}</code><code>CI-NEB {report.baseline.path_job}</code>
       {(['reactant', 'product', 'transitionJob'] as const).map((key, index) => <p key={key}>{t[key]} · {report.energies_hartree[index].toFixed(10)} Eh</p>)}
     </details>

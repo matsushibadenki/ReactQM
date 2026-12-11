@@ -16,7 +16,7 @@ import numpy as np
 
 from history_restore import (
     ROOT, PROBE, SUITES, build_probes, corrupt, fixture_workspaces, mutation_targets, parse_suite, run,
-    thermochemistry_mutations,
+    workflow_mutations,
 )
 from reactqm_worker.workspace_backup import backup_workspace
 
@@ -149,6 +149,32 @@ def stoichiometry_evidence(directory):
                      for label, pair in rows.items()}}
 
 
+def refinement_evidence(directory):
+    from scipy.constants import Avogadro, physical_constants
+
+    with h5py.File(directory / "result.h5") as h5:
+        group = h5["refinement"]
+        original = json.loads(group.attrs["baseline_json"])
+        energies = group["energies_hartree"][:]
+        method = {"mp2": "MP2", "ccsdt": "CCSD(T)"}[group.attrs["method"]]
+        basis = h5.attrs["basis"].upper()
+    settings = original["settings"]
+    original_method = " · ".join(value for value in (settings["method"], settings.get("xc")) if value)
+    original_label = f'{original_method} / {settings["basis"].upper()}'
+    factor = physical_constants["Hartree energy"][0] * Avogadro / 1000
+    initial = [(original["energies_hartree"][2] - value) * factor for value in original["energies_hartree"][:2]]
+    refined = [(energies[2] - value) * factor for value in energies[:2]]
+    rows = {
+        original_label: [f"{value:.2f}" for value in initial],
+        f"{method} / {basis}": [f"{value:.2f}" for value in refined],
+        "元の計算からの差": [f"{value:+.2f}" if abs(value) >= .005 else "0.00"
+                          for value in (new - old for old, new in zip(initial, refined, strict=True))],
+    }
+    record = [f'{original_label} · PySCF {original["engine_version"]}',
+              f'TS {original["source_job"]}', f'CI-NEB {original["path_job"]}']
+    return {"method": method, "rows": rows, "record": record}
+
+
 @contextmanager
 def desktop_session(workspace, job_id, name, outcome, ax):
     executable = PROBE.parents[1] / "reactqm"
@@ -196,6 +222,9 @@ def check_case(workspace, job_id, name, energy, outcome, ax):
                 if result.get("stoichiometry"):
                     mode = "stoichiometry"
                     expected_labels.append(json.dumps(stoichiometry_evidence(workspace / "jobs" / job_id)))
+                if result.get("refinement"):
+                    mode = "refinement"
+                    expected_labels.append(json.dumps(refinement_evidence(workspace / "jobs" / job_id)))
                 if result.get("solution"):
                     mode = "solution"
                     with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
@@ -325,6 +354,7 @@ def configure(parser):
     filters.add_argument("--rates-only", action="store_true", help="Check history selection and Eyring comparisons")
     filters.add_argument("--thermal-only", dest="only_probe", action="store_const", const="rate_probe", help="Check the real endpoint thermochemistry fixtures")
     filters.add_argument("--stoichiometry-only", dest="only_probe", action="store_const", const="stoichiometry_probe", help="Check standard-state conversions for the real stoichiometry fixtures")
+    filters.add_argument("--refinement-only", dest="only_probe", action="store_const", const="refinement_probe", help="Check electronic barriers for real MP2 and CCSD(T) calculations")
     filters.add_argument("--solution-only", dest="only_probe", action="store_const", const="solution_probe", help="Check the standalone PCM optimization fixtures")
     filters.add_argument("--solution-path-only", dest="only_probe", action="store_const", const="solution_path_probe", help="Generate and check the extended PCM path fixture")
     filters.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")
@@ -382,7 +412,7 @@ def check_workspaces(workspaces, root, ax, reference_only=False):
             selected += 1
             dataset, report = mutation_targets(result)
             mutations = ["report" if report else "unit"]
-            mutations += thermochemistry_mutations(result)
+            mutations += workflow_mutations(result)
             if result.get("solution"):
                 mutations += ["minimum_verdict", "hessian_value", "solution_position"]
             if result.get("solution_path", {}).get("path_verified"):
@@ -403,6 +433,8 @@ def check_workspaces(workspaces, root, ax, reference_only=False):
                             db.execute("UPDATE jobs SET receipt_sha256=? WHERE id=?", (receipt, job_id))
                     check_case(workspace, job_id, name, result["energy_hartree"], outcome, ax)
                     decision = result.get(report or "", {}).get("policy_v1", {}).get("decision")
+                    if refinement := result.get("refinement"):
+                        decision = {"mp2": "MP2", "ccsdt": "CCSD(T)"}[refinement["method"]]
                     detail = f" / {decision}" if decision else ""
                     print(f"macOS history UI: {label} / {name}{detail}: {outcome} passed", flush=True)
     if not selected:

@@ -342,6 +342,15 @@ def validate(directory, coordinates, *, grid=False):
             params = request["refinement"]
             read("refinement/geometries", (3, *geometry), "angstrom",
                  [params["reactant"], params["product"], coordinates])
+            attrs = artifact["refinement"].attrs
+            expected = {
+                "method": report["method"], "orbital_count": report["orbital_count"],
+                "reference": "all-electron RHF", "species_order": "reactant, product, saddle",
+            }
+            if any(np.shape(attrs[key]) != () or attrs[key] != value for key, value in expected.items()):
+                raise ValueError("refinement metadata")
+            if json.loads(attrs["baseline_json"]) != params["baseline"]:
+                raise ValueError("refinement baseline")
         if report := result.get("solution"):
             from .thermochemistry import MODELS, MODE_CUTOFF, SOLVENTS
 

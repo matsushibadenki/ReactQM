@@ -8,7 +8,7 @@ import { StoichiometryResult, type StoichiometryReport } from './Stoichiometry';
 import { SolutionBarriers, solutionPathLabels } from './SolutionPath';
 import { SolutionDetails, SolutionQueue, type SolutionReport } from './Solution';
 import { DynamicsQueue, ensembleName } from './Dynamics';
-import { RefinementComparison, RefinementQueue, refinementName, type RefinementReport } from './Refinement';
+import { RefinementComparison, RefinementQueue, type RefinementReport } from './Refinement';
 import { Thermochemistry, ThermalQueue, type ThermalReport } from './Thermochemistry';
 import { ReactionEndpoints } from './ReactionEndpoints';
 import { StrictMode, useEffect, useRef, useState } from 'react';
@@ -140,10 +140,10 @@ function App() {
           {result.transition && <TransitionDetails key={result.job_id} result={result.transition} confirmed={connectedSaddle} locale={snapshot.locale} />}
           {result.solution ? <SolutionDetails report={result.solution} locale={snapshot.locale} /> : null}
           {result.thermochemistry ? <Thermochemistry report={result.thermochemistry} locale={snapshot.locale} /> : null}
-          <div className={result.transition || result.solution || result.thermochemistry ? "result-overview saddle-energy" : "result-overview"}>
-            <div className="method">{result.dynamics ? `${ensembleName(result.dynamics.input.ensemble)} · ${conditionLabel(result.settings ?? defaultSettings)}` : result.refinement ? `${refinementName(result.refinement.method)} / ${result.basis.toUpperCase()}` : result.settings ? conditionLabel(result.settings) : `${result.method} / ${result.basis.toUpperCase()}`}</div>
+          {result.refinement ? <RefinementComparison report={result.refinement} basis={result.basis} locale={snapshot.locale} /> : <div className={result.transition || result.solution || result.thermochemistry ? "result-overview saddle-energy" : "result-overview"}>
+            <div className="method">{result.dynamics ? `${ensembleName(result.dynamics.input.ensemble)} · ${conditionLabel(result.settings ?? defaultSettings)}` : result.settings ? conditionLabel(result.settings) : `${result.method} / ${result.basis.toUpperCase()}`}</div>
             <span className="eyebrow">{result.neb ? `${t.reactant} · ${t.energy}` : t.energy}</span><div className="energy"><output>{result.energy_hartree.toFixed(10)}</output><span>Eh</span></div>
-          </div>
+          </div>}
           {result.method === "GFN2-xTB" && result.xtb_max_force === undefined ? <small>{errorMessage("xtb_followup_force_missing", snapshot.locale)}</small> : null}
           {result.xtb_max_force !== undefined ? <>
             <p>{t.maximumForce} · {result.xtb_max_force.toFixed(3)} eV/Å</p>
@@ -153,7 +153,6 @@ function App() {
             <ThermalQueue key={result.job_id} locale={snapshot.locale} disabled={locked} onQueue={conditions => void command('start_thermochemistry', { id: result.job_id, ...conditions })} /> : null}
           {snapshot.spin === 0 && snapshot.atomCount <= 10 && connectedSaddle ?
             <RefinementQueue key={result.job_id} locale={snapshot.locale} disabled={locked} queue={(method, basis) => void command('start_refinement', { id: result.job_id, method, basis })} /> : null}
-          {result.refinement ? <RefinementComparison report={result.refinement} basis={result.basis} locale={snapshot.locale} /> : null}
           {connectedSaddle && result.method === 'RHF' && snapshot.atomCount <= 10 ?
             <SolutionQueue locale={snapshot.locale} title={solutionPathLabels[snapshot.locale].title} disabled={locked}
               queue={solvent => void command('start_solution_path', { id: result.job_id, solvent })} /> : null}

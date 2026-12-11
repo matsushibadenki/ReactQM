@@ -292,6 +292,30 @@ func checkStoichiometry(_ root: AXUIElement, expected: String) throws {
     }
 }
 
+struct RefinementEvidence: Decodable {
+    let method: String
+    let rows: [String: [String]]
+    let record: [String]
+}
+
+func checkRefinement(_ root: AXUIElement, expected: String) throws {
+    let data = try JSONDecoder().decode(RefinementEvidence.self, from: Data(expected.utf8))
+    let title = "高精度再評価"
+    try waitFor("refinement electronic barrier columns and signed changes") {
+        guard let table = find(root, role: "AXTable", label: title) else { return false }
+        return tableRowMatches(table, label: "kJ/mol", cells: ["反応物 → TS", "生成物 → TS"])
+            && data.rows.allSatisfy { label, cells in tableRowMatches(table, label: label, cells: cells) }
+    }
+    try pressElement(root, label: "高精度再評価 · 詳細", role: "AXDisclosureTriangle")
+    try waitFor("baseline method, engine and job IDs") {
+        data.record.allSatisfy { find(root, role: "AXStaticText", label: $0) != nil }
+    }
+    if let directory = ProcessInfo.processInfo.environment["REACTQM_REFINEMENT_CAPTURE_DIR"] {
+        try capturePathWindow(root, directory: directory, filename: "\(data.method).png",
+                              target: find(root, role: "AXTable", label: title))
+    }
+}
+
 struct RateEvidence: Decodable {
     let selection, conditions: String
     let rows: [String: [[String]]]
@@ -433,7 +457,7 @@ func checkSolutionIrc(_ root: AXUIElement, expected: String) throws {
 
 func check() throws {
     let args = CommandLine.arguments
-    guard (4...5).contains(args.count), let pid = pid_t(args[1]), ["valid", "invalid", "vibrations", "neb", "transition", "solution-irc", "solution", "thermal", "stoichiometry"].contains(args[2]) else {
+    guard (4...5).contains(args.count), let pid = pid_t(args[1]), ["valid", "invalid", "vibrations", "neb", "transition", "solution-irc", "solution", "thermal", "stoichiometry", "refinement"].contains(args[2]) else {
         throw CheckFailure.invalidArguments
     }
     let root = AXUIElementCreateApplication(pid)
@@ -475,6 +499,10 @@ func check() throws {
     if args[2] == "stoichiometry" {
         guard args.count == 5 else { throw CheckFailure.invalidArguments }
         try checkStoichiometry(root, expected: args[4])
+    }
+    if args[2] == "refinement" {
+        guard args.count == 5 else { throw CheckFailure.invalidArguments }
+        try checkRefinement(root, expected: args[4])
     }
     if args[2] == "solution" {
         guard args.count == 5 else { throw CheckFailure.invalidArguments }
