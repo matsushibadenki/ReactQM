@@ -58,7 +58,7 @@ fn main() -> Result<(), String> {
     assert_eq!(result.settings, Some(settings.clone()));
     drop(store);
     let store = Catalog::open(&root)?;
-    let project = store.restore(&request.job_id)?;
+    let project = store.restore_checked(&request.job_id)?;
     assert_eq!(project.settings, settings);
     let path = root.join("project.json");
     project.save(&path)?;
@@ -140,7 +140,7 @@ fn main() -> Result<(), String> {
                 |step| progress.push(step),
             )?;
             assert_eq!(
-                store.restore(&result.job_id)?.calculation.as_ref(),
+                store.restore_checked(&result.job_id)?.calculation.as_ref(),
                 Some(&result)
             );
             let report = result.xtb_followup.unwrap();

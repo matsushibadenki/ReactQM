@@ -133,8 +133,8 @@ function App() {
   const panels = {
     result: <>
         <div className="calculation-actions">
-          <span className="job-status" role="status">{result?.escalation || result?.xtb_followup ? null : result ? t.succeeded : t.noResult}</span>
-          {result && <Info text={result.method === 'GFN2-xTB' ? t.screeningHelp : t.calculationHelp} />}
+          <span className="job-status" role="status">{result?.escalation || result?.xtb_followup ? null : result?.mace ? t.inferenceComplete : result ? t.succeeded : t.noResult}</span>
+          {result && !result.mace && <Info text={result.method === 'GFN2-xTB' ? t.screeningHelp : t.calculationHelp} />}
         </div>
         {result?.xtb_followup ? <XtbResult report={result.xtb_followup} energy={result.energy_hartree} engineVersion={result.engine_version}
           formula={snapshot.formula} scopeIssue={snapshot.xtbScopeIssue} locale={snapshot.locale} /> : result?.escalation ? <EscalationResult report={result.escalation} energy={result.energy_hartree} engineVersion={result.engine_version}

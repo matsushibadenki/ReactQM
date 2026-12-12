@@ -94,13 +94,40 @@ fn main() -> Result<(), String> {
                 .ok_or("Missing calculation")?;
             assert_eq!(result.job_id, *argument);
         }
-        "reject" => {
+        "reject" | "reject-species" | "reject-field" => {
             // Prove the modified data still passes receipt and checksum validation.
-            catalog.restore(argument)?;
-            assert_eq!(
-                catalog.restore_checked(argument).unwrap_err(),
-                "artifact_invalid"
-            );
+            catalog.verify_receipt(argument)?;
+            let rejected = match mode.as_str() {
+                "reject-species" => {
+                    use reactqm_lib::stoichiometry::{from_history, Selection};
+                    let term = Selection {
+                        job_id: argument.clone(),
+                        coefficient: 1,
+                    };
+                    from_history(
+                        &catalog,
+                        1,
+                        298.15,
+                        false,
+                        vec![term.clone()],
+                        vec![term],
+                        None,
+                    )
+                    .err()
+                }
+                "reject-field" => {
+                    use reactqm_lib::fields::{load, Field};
+                    load(
+                        &catalog,
+                        argument,
+                        Field::Density,
+                        &WorkerConfig::development(),
+                    )
+                    .err()
+                }
+                _ => catalog.restore_checked(argument).err(),
+            };
+            assert_eq!(rejected.as_deref(), Some("artifact_invalid"));
             assert_eq!(
                 catalog.restore_checked(argument).unwrap_err(),
                 "job_not_succeeded"

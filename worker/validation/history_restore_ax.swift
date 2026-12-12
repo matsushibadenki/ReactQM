@@ -324,6 +324,27 @@ struct MethodDecisionEvidence: Decodable {
     var stopped: Bool { ["no_budget", "below_threshold", "out_of_scope"].contains(decision) }
 }
 
+func checkAtomForces(_ root: AXUIElement, label: String, forces: [[String]]) throws {
+    for (index, vector) in forces.enumerated() {
+        let atom = "原子 \(index + 1)"
+        if index > 0 {
+            try pressElement(root, label: label, role: "AXPopUpButton")
+            try pressElement(root, label: atom, role: "AXMenuItem")
+        }
+        try waitFor(label + " " + atom) {
+            guard let table = find(root, role: "AXTable", label: label) else { return false }
+            return tableRowMatches(table, label: "eV/Å", cells: ["X", "Y", "Z"])
+                && tableRowMatches(table, label: atom, cells: vector)
+        }
+    }
+}
+
+struct MaceEvidence: Decodable {
+    let capture: String
+    let labels: [String]
+    let forces: [[String]]
+}
+
 struct MaceReferenceEvidence: Decodable {
     let restore, capture: String
     let labels: [String]
@@ -368,18 +389,7 @@ func checkReferenceQueue(_ args: [String]) throws {
             let heading = find(root, role: "AXHeading", label: "MACE参照計算")
             return heading != nil && data.labels.allSatisfy { find(root, role: "AXStaticText", label: $0) != nil }
         }
-        for (index, vector) in data.forces.enumerated() {
-            let atom = "原子 \(index + 1)"
-            if index > 0 {
-                try pressElement(root, label: "DFT参照力", role: "AXPopUpButton")
-                try pressElement(root, label: atom, role: "AXMenuItem")
-            }
-            try waitFor("DFT reference force for " + atom) {
-                guard let table = find(root, role: "AXTable", label: "DFT参照力") else { return false }
-                return tableRowMatches(table, label: "eV/Å", cells: ["X", "Y", "Z"])
-                    && tableRowMatches(table, label: atom, cells: vector)
-            }
-        }
+        try checkAtomForces(root, label: "DFT参照力", forces: data.forces)
         if let directory = ProcessInfo.processInfo.environment["REACTQM_MACE_REFERENCE_CAPTURE_DIR"] {
             try capturePathWindow(root, directory: directory, filename: "\(data.capture).png",
                                   target: find(root, role: "AXTable", label: "DFT参照力"))
@@ -555,7 +565,7 @@ func checkSolutionIrc(_ root: AXUIElement, expected: String) throws {
 
 func check() throws {
     let args = CommandLine.arguments
-    guard (4...5).contains(args.count), let pid = pid_t(args[1]), ["valid", "invalid", "vibrations", "neb", "transition", "solution-irc", "solution", "thermal", "stoichiometry", "refinement", "xtb-followup", "escalation"].contains(args[2]) else {
+    guard (4...5).contains(args.count), let pid = pid_t(args[1]), ["valid", "invalid", "vibrations", "neb", "transition", "solution-irc", "solution", "thermal", "stoichiometry", "refinement", "xtb-followup", "escalation", "mace"].contains(args[2]) else {
         throw CheckFailure.invalidArguments
     }
     let root = AXUIElementCreateApplication(pid)
@@ -581,6 +591,11 @@ func check() throws {
     } else {
         methodDecision = nil
     }
+    if args[2] == "mace" {
+        try waitFor("inference status in history") {
+            find(root, role: "AXStaticText", label: "推論完了") != nil
+        }
+    }
     try press("検証して結果を復元")
     let restoreStarted = ProcessInfo.processInfo.systemUptime
     if args[2] != "invalid" {
@@ -600,6 +615,19 @@ func check() throws {
                         label: "計算成果物が見つからないか、変更・破損しています。復元を停止しました。") != nil
                 && find(root, role: "AXHeading", label: "H₂O") != nil
                 && find(root, role: "AXStaticText", label: "結果なし") != nil
+        }
+    }
+    if args[2] == "mace" {
+        guard args.count == 5 else { throw CheckFailure.invalidArguments }
+        let data = try JSONDecoder().decode(MaceEvidence.self, from: Data(args[4].utf8))
+        try waitFor("MACE energy, distance ratios and model force disagreement") {
+            data.labels.allSatisfy { find(root, role: "AXStaticText", label: $0) != nil }
+                && find(root, role: "AXStaticText", label: "収束済み") == nil
+        }
+        try checkAtomForces(root, label: "原子ごとの力", forces: data.forces)
+        if let directory = ProcessInfo.processInfo.environment["REACTQM_MACE_CAPTURE_DIR"] {
+            try capturePathWindow(root, directory: directory, filename: "\(data.capture).png",
+                                  target: find(root, role: "AXStaticText", label: "連結に必要な距離比"))
         }
     }
     if args[2] == "thermal" {

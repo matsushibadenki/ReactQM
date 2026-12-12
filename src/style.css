@@ -394,6 +394,19 @@ main { padding-top: 0; }
 .ts-heading > span, .ts-modes > div, .transition-result th, .ts-diagnostics { font-size: 12px; color: var(--ts-muted); }
 .method-decision dl { margin-block: 8px; }
 .method-decision dl > div { padding-block: 6px; border-color: var(--ts-rule); }
+.mace-result { padding: 12px; }
+.mace-result .energy { margin-block: 4px 10px; }
+.mace-heading { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.mace-heading .info { position: static; }
+.mace-heading .info span { width: min(100%, 320px); }
+.mace-diagnostics { margin-top: 12px; padding-top: 6px; border-top: 1px solid #8893a44d; }
+.mace-diagnostics dl { margin: 0; font-variant-numeric: tabular-nums; }
+.mace-diagnostics dl > div { padding-block: 6px; gap: 4px 8px; }
+.mace-diagnostics dd { text-wrap: balance; }
+.mace-diagnostics [data-warning=true] { color: #92520b; font-weight: 600; }
+@media (prefers-color-scheme: dark) {
+  .mace-diagnostics [data-warning=true] { color: #edbd7d; }
+}
 .atom-force-table { width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; border-collapse: collapse; }
 .atom-force-table :is(th, td) { padding: 4px 2px; text-align: end; }
 .atom-force-table th:first-child { text-align: start; white-space: nowrap; }

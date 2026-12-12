@@ -46,7 +46,7 @@ fn main() -> Result<(), String> {
     assert_eq!(progress, [1]);
     drop(store);
     let store = Catalog::open(&root)?;
-    let restored = store.restore(&result.job_id)?;
+    let restored = store.restore_checked(&result.job_id)?;
     assert_eq!(restored.document, Some(doc));
     assert_eq!(restored.calculation.as_ref(), Some(&result));
     let report = result.mace.unwrap();
@@ -123,7 +123,7 @@ fn main() -> Result<(), String> {
             Arc::new(AtomicBool::new(false)),
             |_| {},
         )?;
-        let restored = store.restore(&reference.job_id)?;
+        let restored = store.restore_checked(&reference.job_id)?;
         assert_eq!(restored.calculation.as_ref(), Some(&reference));
         let report = reference.mace_reference.unwrap();
         assert_eq!(report.selection.source_job, strong.job_id);
@@ -161,7 +161,7 @@ fn main() -> Result<(), String> {
                 |cycle| progress.push(cycle),
             )?;
             assert_eq!(
-                store.restore(&result.job_id)?.calculation.as_ref(),
+                store.restore_checked(&result.job_id)?.calculation.as_ref(),
                 Some(&result)
             );
             let policy = result.escalation.unwrap();

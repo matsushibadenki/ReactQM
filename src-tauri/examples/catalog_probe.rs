@@ -24,7 +24,7 @@ fn main() -> Result<(), String> {
     store.complete(&request, &result)?;
     drop(store);
     let store = Catalog::open(&root)?;
-    let project = store.restore(&request.job_id)?;
+    let project = store.restore_checked(&request.job_id)?;
     if project.calculation.as_ref() != Some(&result)
         || (result.energy_hartree + 1.1167593074).abs() > 1e-6
     {
@@ -47,7 +47,9 @@ fn main() -> Result<(), String> {
         return Err("retry regression".into());
     }
     std::fs::write(directory.join("result.h5"), b"damaged").map_err(|e| e.to_string())?;
-    if store.restore(&request.job_id).is_ok() || store.restore(&retry.job_id).is_err() {
+    if store.restore_checked(&request.job_id).is_ok()
+        || store.restore_checked(&retry.job_id).is_err()
+    {
         return Err("corruption isolation failed".into());
     }
     println!("PASS: real H2, durable SQLite history, reopen, verified restore, repeat attempt and corruption isolation; energy {} Eh",result.energy_hartree);

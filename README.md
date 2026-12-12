@@ -2,7 +2,14 @@
 
 Tauri 2 / Rustを中核に、React UI、Rust / wgpu描画、独立Python Workerを組み合わせる量子化学アプリです。
 
-現在は **XYZ入力 → wgpuの分子3D表示 → 閉殻・開殻HF／DFTの実計算 → 結果表示 → 保存／再読込** がmacOSで動作します。計算履歴はSQLiteへ自動記録し、再起動後も検証して復元できます。永続待機キューで複数の計算を順に実行できます。結果・履歴パネルはドック／独立表示と配置保存に対応しました。独立窓の位置・サイズ復元と画面外回収を実装済みです。SDF／SMILES入力と初期3D構造生成に対応しています。3Dビューで原子と結合を編集できます。
+macOS向けの研究用開発版です。XYZ・SDF・SMILESで取り込んだ分子を3Dで編集し、計算を永続待機列から順に実行できます。結果と履歴は独立したウインドウでも確認できます。起動にはこのリポジトリとローカルのPython Workerが必要です。
+
+| 目的 | 主な機能 |
+|---|---|
+| 分子の構造と電子状態を調べる | [閉殻・開殻HF／DFT](#hfdftの計算条件)、[構造最適化](#デスクトップでの構造最適化)、[振動・IR](#最適化構造の振動解析)、[軌道と電子密度](#軌道電子密度の等値面) |
+| 反応の経路と障壁を調べる | [NEB／CI-NEB](#nebci-neb)、[遷移状態とIRC](#遷移状態振動数irc)、[自由エネルギー](#端点熱化学と自由エネルギー)、[速度定数](#eyring速度定数と条件比較) |
+| 計算予算に合わせて手法を選ぶ | [GFN2-xTB](#gfn2-xtbの高速スクリーニング)、[MACE-OFF23とDFT参照力](#mace-off23ポテンシャル)、[MP2／CCSD(T)](#dft参照結果から相関法へ) |
+| 結果を再利用する | [履歴復元](#計算履歴と再起動後の復元)、[XYZ・CSV出力](#履歴からxyzcsvを書き出す)、[バックアップ](#デスクトップのバックアップ) |
 
 ![ReactQMのmacOS実画面。水分子の3D表示と収束済みのRHF / STO-3G計算結果](docs/images/reactqm-macos-h2o.png)
 
@@ -77,7 +84,7 @@ English: Use **H₂** or import a basic XYZ file, then run the RHF/STO-3G calcul
 
 以前のJSON形式の履歴は、SQLite作成時に取り込みます。旧形式の成功結果は初回登録時点を整合性の基準とし、詳細に移行履歴であることを表示します。完了記録がすでにある成果物は、その既存のチェックサムを維持して再索引します。不正な入力やUUIDでは登録しません。
 
-再計算は保存した入力から開始します。復元時にはチェックサムに加えて、計算種別に応じてHDF5の配列・単位・値を検証します。
+再計算は保存した入力から開始します。復元時にはチェックサムに加えて、HDF5のジョブID・入力ハッシュ・エンジン版と、計算種別ごとの配列・単位・値を検証します。多化学種計算の入力、軌跡の初回読み込み、等値面の読み込みにも同じ検証を適用します。検証用Workerが起動できない場合は、履歴を破損扱いにせず処理を中止します。
 
 English: Calculations are recorded automatically. Restore verifies input/result/HDF5 checksums before restoring the molecule and scalar result. Recalculate starts a new attempt with the saved input and settings. Interrupted jobs restart from the beginning; checkpoint continuation is still planned.
 
@@ -517,8 +524,8 @@ Browser plugin not available（browser skill/runtimeがこのセッションに�
 ## 既知の制限
 
 - 描画はmacOSの単一mainウインドウのみ。結果／履歴の独立窓には対応していますが、ブラウザの代替3D描画、複数の分子描画面、device lossからの自動復旧は未実装です。GPU初期化に失敗した場合はUIにエラーと再試行を表示します。
-- SCFチェックポイントからの継続、待機順の手動変更／優先度、HDF5配列の再読込、DB破損の自動修復は未実装です。中断ジョブは手動で再計算できます。
-- 履歴は正常終了の記録とバイト整合性を検証します。OSによる孤立Workerの回収、電源断・ディスク故障、複数マシン間での同時利用は未検証です。
+- SCFチェックポイントからの継続、待機順の手動変更／優先度、任意のHDF5ファイルの直接取り込み、DB破損の自動修復は未実装です。中断ジョブは手動で再計算できます。
+- OSによる孤立Workerの回収、電源断・ディスク故障、複数マシン間での同時利用は未検証です。
 - PySCFのこのwheelではOpenMPが利用できません。CPU並列化性能は未検証です。
 - Rustの推移依存 `block 0.1.6` に将来のRust互換性警告があります。現在のビルド・テスト・Clippyは成功しています。
 - 新しくコピーした検証用.appの初回起動でWebViewが白画面となり、再読込が必要なケースがありました。その後の起動と独立窓の復元は確認済みですが、初回起動の安定性は継続確認します。
@@ -609,6 +616,14 @@ CPU／float64で推論し、エネルギー（eV）、各原子の力（eV/Å）
 MACEの結果には、最短原子間距離を共有結合半径の和で割った比と、全原子が連結になる最小の距離比を表示します。最短比が0.80未満、または連結に必要な比が1.20を超える場合に、該当原子の番号と警告を表示します。
 
 公式の [MACE-OFF23-mediumチェックポイント](https://github.com/ACEsuit/mace-off/blob/main/mace_off23/MACE-OFF23_medium.model) の絶対パスを `REACTQM_MACE_MEDIUM_MODEL` に設定すると、同じ構造を両モデルで推論します。原子ごとの力ベクトル差のノルムから最大値とRMSを表示し、最大値が0.50 eV/Åを超える場合に警告します。設定なしでは幾何の診断のみを表示します。これらの閾値は探索用の目安です。モデル間の差を誤差範囲や信頼区間として扱うことはできません。
+
+![macOSで変形H₂OのMACE履歴を復元し、モデル間の力差による外挿警告を表示](docs/images/reactqm-macos-mace-warning.png)
+
+上図では距離比はどちらも警告の対象外です。原子2でsmallとmediumの力の差が最大（2.062 eV/Å）となり、警告が出ています。上の表は選択中の原子3に対するsmallの力です。
+
+「推論完了」はモデル評価の完了を示します。現在のMACE用HDF5（v2）はmediumを使った場合に両モデルの力を保存し、履歴復元時に最大差・RMS・該当原子を再計算します。旧形式（v1）も復元できますが、mediumの力を保存していないため、モデル間の差は保存済みの集計値を照合します。
+
+公式モデル2つとMACE用Pythonを設定したmacOSで `npm run test:history-restore-ui -- mace --mace-diagnostics-only` を実行すると、実計算の履歴と診断表示を照合できます。画面を残す場合は `REACTQM_MACE_CAPTURE_DIR` に保存先を設定してください。
 
 評価セットは `worker/validation/mace_extrapolation.py` にあります。上記の任意依存を指定した `uv run` で、このスクリプトにsmall、mediumのモデルパスを順に渡すと、4分子の平衡近傍・圧縮・伸長構造を再評価できます。
 

@@ -3,7 +3,7 @@ use crate::{catalog::CatalogState, jobs::WorkerConfig, state::AppState};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::{sync::atomic::AtomicBool, time::Duration};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 const SIZE: usize = 40;
 const HEADER: usize = 52;
@@ -233,7 +233,12 @@ pub async fn set_electronic_field(
     if let Some(field) = field {
         tauri::async_runtime::spawn_blocking(move || {
             let catalog = app.state::<CatalogState>();
-            let surface = load(catalog.get()?, &job_id, field, &WorkerConfig::development())?;
+            let surface = load(catalog.get()?, &job_id, field, &WorkerConfig::development())
+                .inspect_err(|error| {
+                    if error == "artifact_invalid" {
+                        let _ = app.emit("job-history-changed", ());
+                    }
+                })?;
             let state = app.state::<AppState>();
             let mut workspace = state.0.lock().map_err(|e| e.to_string())?;
             crate::check_revision(&workspace, revision)?;

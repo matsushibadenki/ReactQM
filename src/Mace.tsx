@@ -20,6 +20,13 @@ const diagnosticLabels = {
   'zh-CN': { suspect: '疑似外推', clear: '未触发警告条件', missing: '该结果没有诊断数据', close: '最短距离／共价半径之和', bridge: '连通所需的距离比', disagreement: 'small 与 medium 的力差异', unavailable: '未配置 medium 模型', help: '最近距离比低于 0.80、连通距离比高于 1.20，或最大力差高于 0.50 eV/Å 时发出警告。模型差异是不确定性指标，尚未按预测误差校准。即使没有警告，预测力也可能与参考值相差较大。' },
 };
 
+function MaceHeading({ title, help, warning = false }: { title: string; help: string; warning?: boolean }) {
+  return <div className="mace-heading">
+    <strong data-warning={warning}>{title}</strong>
+    <button type="button" className="info" aria-label={help}>ⓘ<span role="tooltip">{help}</span></button>
+  </div>;
+}
+
 function MaceDiagnostics({ value, locale }: { value?: Diagnostics; locale: Locale }) {
   const t = diagnosticLabels[locale];
   if (!value) return <p>{t.missing}</p>;
@@ -28,17 +35,17 @@ function MaceDiagnostics({ value, locale }: { value?: Diagnostics; locale: Local
   const stretched = value.connectivity_ratio > 1.20;
   const disagreement = value.disagreement;
   const forceWarning = (disagreement?.max_force_ev_per_angstrom ?? 0) > 0.50;
-  return <section>
-    <strong>{close || stretched || forceWarning ? t.suspect : t.clear}</strong>
-    {' '}<button type="button" className="info" aria-label={t.help}>ⓘ<span role="tooltip">{t.help}</span></button>
+  const warning = close || stretched || forceWarning;
+  return <div className="mace-diagnostics">
+    <MaceHeading title={warning ? t.suspect : t.clear} help={t.help} warning={warning} />
     <dl>
-      <div><dt>{t.close}</dt><dd>{close ? '⚠ ' : ''}{value.minimum_ratio.toFixed(3)} ({pair(value.closest_pair)})</dd></div>
-      <div><dt>{t.bridge}</dt><dd>{stretched ? '⚠ ' : ''}{value.connectivity_ratio.toFixed(3)} ({pair(value.connectivity_pair)})</dd></div>
-      <div><dt>{t.disagreement}</dt><dd>{disagreement
+      <div><dt>{t.close}</dt><dd data-warning={close}>{close ? '⚠ ' : ''}{value.minimum_ratio.toFixed(3)} ({pair(value.closest_pair)})</dd></div>
+      <div><dt>{t.bridge}</dt><dd data-warning={stretched}>{stretched ? '⚠ ' : ''}{value.connectivity_ratio.toFixed(3)} ({pair(value.connectivity_pair)})</dd></div>
+      <div><dt>{t.disagreement}</dt><dd data-warning={forceWarning}>{disagreement
         ? `${forceWarning ? '⚠ ' : ''}max ${disagreement.max_force_ev_per_angstrom.toFixed(3)} (#${disagreement.atom + 1}) · RMS ${disagreement.rms_force_ev_per_angstrom.toFixed(3)} eV/Å`
         : t.unavailable}</dd></div>
     </dl>
-  </section>;
+  </div>;
 }
 
 export function MaceQueue({ locale, disabled, scopeError, queue }: { locale: Locale; disabled: boolean; scopeError?: string | null; queue: () => void }) {
@@ -47,7 +54,7 @@ export function MaceQueue({ locale, disabled, scopeError, queue }: { locale: Loc
   return <details>
     <summary>MACE-OFF23-small</summary>
     <div>
-      <strong>{copy.scope}</strong> <button type="button" className="info" aria-label={copy.help}>ⓘ<span role="tooltip">{copy.help}</span></button>
+      <MaceHeading title={copy.scope} help={copy.help} />
       <p>H, C, N, O, F, P, S, Cl, Br, I · q = 0 · 2S + 1 = 1</p>
       {!disabled || scopeError ? <p role="status">{scopeError ? errorMessage(scopeError, locale) : copy.ready}</p> : null}
       <button type="button" disabled={disabled || !!scopeError} onClick={queue}>{t.enqueue}</button>
@@ -57,7 +64,7 @@ export function MaceQueue({ locale, disabled, scopeError, queue }: { locale: Loc
 
 export function MaceDetails({ report, locale, jobId, atomCount, revision, engineVersion }: { report: MaceReport; locale: Locale; jobId: string; atomCount: number; revision: number; engineVersion: string }) {
   const t = messages[locale];
-  return <section className="result">
+  return <section className="result mace-result">
     <strong>MACE-OFF23-small</strong>
     <div className="energy"><output>{report.energy_ev.toFixed(8)}</output><span>eV</span></div>
     <AtomForce locale={locale} jobId={jobId} atomCount={atomCount} revision={revision} />

@@ -115,7 +115,17 @@ def corrupt(job_dir, dataset, report, mutation):
     artifact_path = job_dir / "result.h5"
     with h5py.File(artifact_path, "r+") as artifact:
         data = artifact[dataset]
-        if mutation == "shape":
+        if mutation == "job_id":
+            artifact.attrs["job_id"] = str(uuid.uuid4())
+        elif mutation == "input_hash":
+            key = "input_sha256" if "input_sha256" in artifact.attrs else "input_hash"
+            artifact.attrs[key] = "0" * 64
+        elif mutation == "engine":
+            key = next(key for key in ("pyscf_version", "tblite_version", "mace_version") if key in artifact.attrs)
+            artifact.attrs[key] = "other-version"
+        elif mutation == "medium_force":
+            artifact["medium_forces"][0, 0] += 1.0
+        elif mutation == "shape":
             shape = (*data.shape, 1)
             attrs = dict(data.attrs)
             del artifact[dataset]
@@ -228,7 +238,7 @@ def workflow_mutations(result):
     if result.get("mace_reference"):
         return ["gradient_direction", "mace_reference_selection"]
     if result.get("mace", {}).get("diagnostics"):
-        return ["mace_diagnostics"]
+        return ["mace_diagnostics"] + (["medium_force"] if result["mace"]["diagnostics"]["disagreement"] else [])
     if ("xtb_max_force" in result
             or result.get("xtb_followup", {}).get("dft_max_force_ev_per_angstrom") is not None):
         return ["xtb_force"]
@@ -246,6 +256,8 @@ def check_workspace(workspace, label):
         dataset, report = mutation_targets(result)
         mutations = ["shape", "unit", "value", "nonfinite"] + (["report"] if report else [])
         mutations += workflow_mutations(result)
+        if name == "hf" or result.get("mace") or "xtb_max_force" in result:
+            mutations += ["job_id", "input_hash", "engine"]
         if result.get("solution"):
             mutations += ["minimum_verdict", "hessian_value", "solution_position"]
         if result.get("optimization", {}).get("gradient_sha256"):
@@ -257,7 +269,12 @@ def check_workspace(workspace, label):
                 receipt = corrupt(copy / "jobs" / job, dataset, report, mutation)
                 with sqlite3.connect(copy / "jobs.sqlite3") as index:
                     index.execute("UPDATE jobs SET receipt_sha256=? WHERE id=?", (receipt, job))
-                run(PROBE, "reject", copy, job)
+                mode = "reject"
+                if name == "hf" and mutation == "job_id":
+                    mode = "reject-species"
+                elif name == "pbe" and mutation == "unit":
+                    mode = "reject-field"
+                run(PROBE, mode, copy, job)
                 with sqlite3.connect(copy / "jobs.sqlite3") as index:
                     assert index.execute("SELECT status,error FROM jobs WHERE id=?", (job,)).fetchone() == (
                         "corrupt", "artifact_invalid"

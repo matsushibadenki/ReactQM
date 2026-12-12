@@ -62,7 +62,7 @@ fn main() -> Result<(), String> {
     store.complete(&request, &calculation)?;
     drop(store);
     let store = Catalog::open(&root)?;
-    let project = store.restore(&request.job_id)?;
+    let project = store.restore_checked(&request.job_id)?;
     if project.document.as_ref() != Some(&document)
         || project.calculation.as_ref() != Some(&calculation)
     {

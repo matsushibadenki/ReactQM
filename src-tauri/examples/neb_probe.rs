@@ -69,7 +69,7 @@ fn main() -> Result<(), String> {
             Arc::new(AtomicBool::new(false)),
             |_| {},
         )?;
-        let project = catalog.restore(&request.job_id)?;
+        let project = catalog.restore_checked(&request.job_id)?;
         project.save(&root.join("path-project.json"))?;
         let path = project.calculation.unwrap().neb.unwrap();
         for coordinates in &path.positions {
@@ -103,7 +103,7 @@ fn main() -> Result<(), String> {
             )?;
             drop(catalog);
             let catalog = Catalog::open(&root)?;
-            let project = catalog.restore(&request.job_id)?;
+            let project = catalog.restore_checked(&request.job_id)?;
             let saved = root.join("transition-project.json");
             project.save(&saved)?;
             assert_eq!(reactqm_lib::project::Project::load(&saved)?, project);
@@ -161,7 +161,7 @@ fn main() -> Result<(), String> {
                 )?;
                 drop(catalog);
                 let catalog = Catalog::open(&root)?;
-                let project = catalog.restore(&request.job_id)?;
+                let project = catalog.restore_checked(&request.job_id)?;
                 let saved = root.join("thermochemistry-project.json");
                 project.save(&saved)?;
                 assert_eq!(reactqm_lib::project::Project::load(&saved)?, project);

@@ -200,9 +200,17 @@ pub fn from_history(
         return Err("stoichiometry_input".into());
     }
     let mut settings = None;
+    // The same species can occur on both sides. Verify once per submission,
+    // while still checking the role and coefficient of each occurrence.
+    let mut verified = BTreeMap::new();
     let mut load = |selection: Selection, saddle: bool| {
-        let project = store.restore(&selection.job_id)?;
-        let result = project.calculation.ok_or("stoichiometry_input")?;
+        let project = match verified.entry(selection.job_id.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(store.restore_checked(&selection.job_id)?)
+            }
+        };
+        let result = project.calculation.as_ref().ok_or("stoichiometry_input")?;
         if result.mace.is_some()
             || result.stoichiometry.is_some()
             || result.neb.is_some()
@@ -218,8 +226,8 @@ pub fn from_history(
         {
             return Err("stoichiometry_input".into());
         }
-        settings.get_or_insert(project.settings);
-        let mut document = project.document.ok_or("stoichiometry_input")?;
+        settings.get_or_insert_with(|| project.settings.clone());
+        let mut document = project.document.clone().ok_or("stoichiometry_input")?;
         document.source = None;
         Ok::<_, String>(Term {
             job_id: selection.job_id,

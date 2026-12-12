@@ -27,6 +27,12 @@ impl CatalogState {
         self.0.as_ref().map_err(Clone::clone)
     }
 }
+struct CheckedPayload {
+    project: Project,
+    hdf5_digest: String,
+    grid: Option<crate::grid::GridData>,
+}
+
 pub struct Catalog {
     root: PathBuf,
     connection: Mutex<Connection>,
@@ -880,12 +886,14 @@ impl Catalog {
         }
         Ok(())
     }
-    pub fn restore(&self, id: &str) -> Result<Project, String> {
-        self.restore_with_field_digest(id)
-            .map(|(project, _)| project)
+    /// Receipt-only verification for diagnostics. Never expose a reusable project here.
+    pub fn verify_receipt(&self, id: &str) -> Result<(), String> {
+        self.restore_with_field_digest(id).map(|_| ())
     }
+
     pub fn restore_checked(&self, id: &str) -> Result<Project, String> {
-        self.checked_payload(id, false).map(|(project, _)| project)
+        self.checked_payload(id, false)
+            .map(|payload| payload.project)
     }
 
     pub(crate) fn checked_grid(
@@ -895,15 +903,11 @@ impl Catalog {
         if !self.retry_source(id)?.is_grid_candidate() {
             return Err("grid_source".into());
         }
-        let (project, data) = self.checked_payload(id, true)?;
-        Ok((project, data.ok_or("grid_provenance")?))
+        let payload = self.checked_payload(id, true)?;
+        Ok((payload.project, payload.grid.ok_or("grid_provenance")?))
     }
 
-    fn checked_payload(
-        &self,
-        id: &str,
-        grid: bool,
-    ) -> Result<(Project, Option<crate::grid::GridData>), String> {
+    fn checked_payload(&self, id: &str, grid: bool) -> Result<CheckedPayload, String> {
         let (project, checksum) = self.restore_with_field_digest(id)?;
         let directory = self.directory(id)?;
         let coordinates: Vec<_> = project
@@ -937,7 +941,11 @@ impl Catalog {
             self.update(id, "corrupt", Some("artifact_invalid"), None, None)?;
             return Err("artifact_invalid".into());
         }
-        Ok((project, checked.grid))
+        Ok(CheckedPayload {
+            project,
+            hdf5_digest: checksum,
+            grid: checked.grid,
+        })
     }
 
     fn restore_with_field_digest(&self, id: &str) -> Result<(Project, String), String> {
@@ -965,8 +973,12 @@ impl Catalog {
         }
     }
     pub(crate) fn field_artifact(&self, id: &str) -> Result<(Project, PathBuf, String), String> {
-        let (project, digest) = self.restore_with_field_digest(id)?;
-        Ok((project, self.directory(id)?.join("result.h5"), digest))
+        let payload = self.checked_payload(id, false)?;
+        Ok((
+            payload.project,
+            self.directory(id)?.join("result.h5"),
+            payload.hdf5_digest,
+        ))
     }
     fn recover(&self) -> Result<(), String> {
         let ids = {
@@ -1076,7 +1088,7 @@ mod tests {
         drop(store);
         let store = Catalog::open(&root).unwrap();
         assert_eq!(
-            store.restore(&input.job_id).unwrap(),
+            store.restore_with_field_digest(&input.job_id).unwrap().0,
             Project {
                 settings: input.effective_settings(),
                 document: Some(input.document.clone()),
@@ -1122,7 +1134,7 @@ mod tests {
             } else {
                 fs::write(directory.join(name), b"changed").unwrap();
             }
-            assert!(store.restore(&input.job_id).is_err(), "{name}");
+            assert!(store.verify_receipt(&input.job_id).is_err(), "{name}");
             assert_eq!(store.page(None).unwrap().items[0].status, "corrupt");
             assert!(store.retry_source(&input.job_id).is_ok());
             drop(store);
@@ -1144,7 +1156,7 @@ mod tests {
         drop(store);
         let store = Catalog::open(&root).unwrap();
         assert_eq!(store.page(None).unwrap().items[0].status, "cancelled");
-        assert!(store.restore(&input.job_id).is_err());
+        assert!(store.verify_receipt(&input.job_id).is_err());
         drop(store);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1165,7 +1177,7 @@ mod tests {
                 store.page(None).unwrap().items[0].status,
                 if receipt { "succeeded" } else { "interrupted" }
             );
-            assert_eq!(store.restore(&input.job_id).is_ok(), receipt);
+            assert_eq!(store.verify_receipt(&input.job_id).is_ok(), receipt);
             drop(store);
             fs::remove_dir_all(root).unwrap();
         }
@@ -1189,12 +1201,12 @@ mod tests {
         )
         .unwrap();
         let store = Catalog::open(&root).unwrap();
-        assert!(store.restore(&input.job_id).is_ok());
+        assert!(store.verify_receipt(&input.job_id).is_ok());
         assert!(store.page(None).unwrap().items[0].legacy);
         drop(store);
         fs::write(directory.join("result.h5"), b"changed after migration").unwrap();
         let store = Catalog::open(&root).unwrap();
-        assert!(store.restore(&input.job_id).is_err());
+        assert!(store.verify_receipt(&input.job_id).is_err());
         assert_eq!(store.page(None).unwrap().items.len(), 1);
         drop(store);
         fs::remove_dir_all(root).unwrap();
@@ -1309,7 +1321,7 @@ mod tests {
                 store.page(None).unwrap().items[0].status,
                 if cancelled { "cancelled" } else { "corrupt" }
             );
-            assert!(store.restore(&input.job_id).is_err());
+            assert!(store.verify_receipt(&input.job_id).is_err());
             drop(store);
             fs::remove_dir_all(root).unwrap();
         }

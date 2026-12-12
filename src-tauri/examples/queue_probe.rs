@@ -67,7 +67,7 @@ fn main() -> Result<(), String> {
                     }
                 } else {
                     energies.push(result?.energy_hartree);
-                    store.restore(&request.job_id)?;
+                    store.restore_checked(&request.job_id)?;
                 }
                 order.push(request.job_id);
             }

@@ -74,7 +74,7 @@ fn main() -> Result<(), String> {
         },
     );
     assert_eq!(result.unwrap_err(), "cancelled");
-    assert!(store.restore(&request.job_id).is_err());
+    assert!(store.restore_checked(&request.job_id).is_err());
     let retry = request.retry(1)?;
     store.enqueue(&retry, Some(&request.job_id))?;
     let Claim::Ready { request, directory } = store.claim_next()? else {
@@ -95,7 +95,7 @@ fn main() -> Result<(), String> {
     assert_eq!(phases, vec![0, 1, 2, 3, 4, 5]);
     drop(store);
     let store = Catalog::open(&root)?;
-    let restored = store.restore(&request.job_id)?;
+    let restored = store.restore_checked(&request.job_id)?;
     assert_eq!(restored.calculation.as_ref(), Some(&result));
     assert_ne!(restored.document.as_ref(), Some(&document));
     let report = result.solution_path.unwrap();
@@ -115,7 +115,7 @@ fn main() -> Result<(), String> {
         std::fs::write(directory.join("trajectory.bin"), b"damaged")
             .map_err(|error| error.to_string())?;
         assert_eq!(
-            store.restore(&request.job_id).unwrap_err(),
+            store.restore_checked(&request.job_id).unwrap_err(),
             "artifact_invalid"
         );
         std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;

@@ -69,7 +69,7 @@ fn main() -> Result<(), String> {
     )?;
     drop(store);
     let store = Catalog::open(&root)?;
-    let project = store.restore(&resumed.job_id)?;
+    let project = store.restore_checked(&resumed.job_id)?;
     project.save(&root.join("optimized-project.json"))?;
     let optimized = project.document.unwrap();
     let distance =

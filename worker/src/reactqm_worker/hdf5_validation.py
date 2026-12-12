@@ -174,6 +174,66 @@ def validate_stoichiometry(group, summary):
             raise ValueError(f"stoichiometry/{key} Gibbs energy")
 
 
+def validate_identity(attrs, request, result):
+    """Bind every artifact to its immutable job, including decision-only results."""
+    import numpy as np
+
+    expected = {"job_id": request["job_id"]}
+    if mace := result.get("mace"):
+        expected.update(input_sha256=request["input_hash"], mace_version=result["engine_version"],
+                        torch_version=mace["torch_version"], ase_version=mace["ase_version"])
+        if np.shape(attrs["schema_version"]) != () or attrs["schema_version"] not in (1, 2):
+            raise ValueError("MACE schema")
+    else:
+        expected.update(schema_version=1, input_hash=request["input_hash"],
+                        method=request["method"], basis=request["basis"])
+        if request["method"] == "GFN2-xTB":
+            if followup := result.get("xtb_followup"):
+                # A stopped decision reuses its source version and runs no engine.
+                if followup["policy_v1"]["source_engine"] != result["engine_version"]:
+                    raise ValueError("xTB source version")
+            else:
+                expected["tblite_version"] = result["engine_version"]
+        else:
+            expected["pyscf_version"] = result["engine_version"]
+    if any(np.shape(attrs[key]) != () or attrs[key] != value for key, value in expected.items()):
+        raise ValueError("artifact provenance")
+
+
+def validate_mace(artifact, read, atoms, report):
+    import numpy as np
+    from .mace_potential import diagnostics
+
+    shape = (len(atoms), 3)
+    forces = read("forces", shape, "eV/angstrom", report["forces_ev_per_angstrom"])
+    version = artifact.attrs["schema_version"]
+    saved = report.get("diagnostics")
+    if saved is None and version == 1 and "diagnostics_json" not in artifact.attrs:
+        return  # Early small-only results predate diagnostics.
+    if not saved or json.loads(artifact.attrs["diagnostics_json"]) != saved:
+        raise ValueError("MACE candidate diagnostics")
+    difference = saved.get("disagreement")
+    geometry = diagnostics([atom["atomic_number"] for atom in atoms],
+                           [atom["position_angstrom"] for atom in atoms], difference)
+    for key in ("minimum_ratio", "connectivity_ratio"):
+        if not math.isclose(geometry[key], saved[key], rel_tol=1e-12):
+            raise ValueError("MACE distance ratio")
+    if any(geometry[key] != saved[key] for key in ("closest_pair", "connectivity_pair")):
+        raise ValueError("MACE diagnostic atom pair")
+    if version == 1:
+        return  # The old format recorded only aggregate disagreement.
+    if bool(difference) != ("medium_forces" in artifact):
+        raise ValueError("MACE medium forces")
+    if difference:
+        medium = read("medium_forces", shape, "eV/angstrom")
+        norms = np.linalg.norm(forces - medium, axis=1)
+        if (not math.isclose(norms.max(), difference["max_force_ev_per_angstrom"], rel_tol=1e-10, abs_tol=1e-12)
+                or not math.isclose(norms[difference["atom"]], norms.max(), rel_tol=1e-12, abs_tol=1e-12)
+                or not math.isclose(np.sqrt(np.mean(norms**2)), difference["rms_force_ev_per_angstrom"],
+                                    rel_tol=1e-10, abs_tol=1e-12)):
+            raise ValueError("MACE force disagreement")
+
+
 def validate(directory, coordinates, *, grid=False):
     import h5py
     import numpy as np
@@ -209,12 +269,13 @@ def validate(directory, coordinates, *, grid=False):
                     raise ValueError(path)
             return values
 
+        validate_identity(artifact.attrs, request, result)
         if request["method"] in ("RHF", "UHF", "RKS", "UKS"):
             attrs = artifact.attrs
             if request.get("settings") is not None and json.loads(attrs["settings_json"]) != request["settings"]:
                 raise ValueError("calculation settings")
             spin = request["document"]["spin"]
-            expected = {"method": request["method"], "basis": request["basis"]}
+            expected = {}
             # Early closed-shell files predate explicit spin metadata.
             state = {"charge": request["document"]["charge"], "spin": spin, "multiplicity": spin + 1}
             if spin or any(key in attrs for key in state):
@@ -229,9 +290,7 @@ def validate(directory, coordinates, *, grid=False):
              mace["energy_ev"] if mace else result["energy_hartree"])
         read("coordinates", geometry, "angstrom", coordinates)
         if mace:
-            read("forces", geometry, "eV/angstrom", mace["forces_ev_per_angstrom"])
-            if "diagnostics" in mace and json.loads(artifact.attrs["diagnostics_json"]) != mace["diagnostics"]:
-                raise ValueError("MACE candidate diagnostics")
+            validate_mace(artifact, read, atoms, mace)
         scalar_only = any(key in result for key in (
             "solution", "solution_path", "dynamics", "refinement",
             "stoichiometry", "escalation",
@@ -485,8 +544,6 @@ def validate(directory, coordinates, *, grid=False):
             libxc = artifact.attrs.get("libxc_version")
             if not isinstance(response, (bool, np.bool_)) or not isinstance(libxc, str) or not libxc:
                 return None
-            if artifact.attrs["pyscf_version"] != result["engine_version"]:
-                raise ValueError("PySCF version")
             return {"grid_response": bool(response), "libxc": libxc,
                     "forces": (-gradient * units.Hartree / units.Bohr).tolist()}
 

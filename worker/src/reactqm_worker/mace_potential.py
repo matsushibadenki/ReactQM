@@ -145,13 +145,16 @@ def evaluate_document(document, model_path, input_hash, medium_path=None):
             "rms_force_ev_per_angstrom": float(np.sqrt(np.mean(differences**2))),
             "atom": atom,
         }
-    return {
+    prediction = {
         "schema_version": 1, "scope": scope(), "input_sha256": input_hash,
         "mace_version": version("mace-torch"), "torch_version": str(torch.__version__),
         "ase_version": ase.__version__, "device": "cpu", "dtype": "float64",
         "energy_ev": energy, "forces_ev_per_angstrom": forces.tolist(),
         "diagnostics": diagnostics(numbers, positions, disagreement),
     }
+    if medium_path is not None:
+        prediction["medium_forces_ev_per_angstrom"] = reference_forces.tolist()
+    return prediction
 
 
 def calculate_job(request, output_dir, emit):
@@ -181,7 +184,7 @@ def calculate_job(request, output_dir, emit):
     output_dir.mkdir(parents=True, exist_ok=True)
     temporary = output_dir / "result.h5.tmp"
     with h5py.File(temporary, "w") as artifact:
-        artifact.attrs["schema_version"] = 1
+        artifact.attrs["schema_version"] = 2
         artifact.attrs["job_id"] = request["job_id"]
         for key in ("input_sha256", "mace_version", "torch_version", "ase_version", "device", "dtype"):
             artifact.attrs[key] = prediction[key]
@@ -189,6 +192,8 @@ def calculate_job(request, output_dir, emit):
         artifact.attrs["scope_json"] = json.dumps(prediction["scope"])
         artifact.create_dataset("energy", data=prediction["energy_ev"]).attrs["unit"] = "eV"
         artifact.create_dataset("forces", data=prediction["forces_ev_per_angstrom"]).attrs["unit"] = "eV/angstrom"
+        if medium:
+            artifact.create_dataset("medium_forces", data=prediction["medium_forces_ev_per_angstrom"]).attrs["unit"] = "eV/angstrom"
         artifact.create_dataset("coordinates", data=[
             atom["position_angstrom"] for atom in request["document"]["atoms"]
         ]).attrs["unit"] = "angstrom"

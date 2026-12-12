@@ -91,11 +91,12 @@ pub(crate) fn read_frames(
         .chunks_exact(frame_size)
         .map(|frame| {
             let positions = frame
-                .chunks_exact(24)
+                .as_chunks::<24>()
+                .0
+                .iter()
                 .map(|atom| {
-                    std::array::from_fn(|axis| {
-                        f64::from_le_bytes(atom[axis * 8..axis * 8 + 8].try_into().unwrap())
-                    })
+                    let axes = atom.as_chunks::<8>().0;
+                    std::array::from_fn(|axis| f64::from_le_bytes(axes[axis]))
                 })
                 .collect::<Vec<_>>();
             crate::neb::frame(base, &positions)
@@ -135,7 +136,7 @@ pub async fn show_frame(
     job_id: String,
     index: usize,
 ) -> Result<(), String> {
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<crate::state::AppState>();
         let playback = app.state::<Playback>();
@@ -162,7 +163,11 @@ pub async fn show_frame(
         {
             let catalog = app.state::<crate::catalog::CatalogState>();
             let store = catalog.get()?;
-            let restored = store.restore(&job_id)?;
+            let restored = store.restore_checked(&job_id).inspect_err(|error| {
+                if error == "artifact_invalid" {
+                    let _ = app.emit("job-history-changed", ());
+                }
+            })?;
             if restored.document.as_ref() != Some(&base)
                 || restored.calculation.as_ref().and_then(playback_spec)
                     != Some((report.0, report.1.as_str()))

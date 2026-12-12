@@ -65,7 +65,7 @@ fn main() -> Result<(), String> {
         )?;
         drop(store);
         let store = Catalog::open(&root)?;
-        let project = store.restore(&request.job_id)?;
+        let project = store.restore_checked(&request.job_id)?;
         let saved = root.join("refinement-project.json");
         project.save(&saved)?;
         assert_eq!(Project::load(&saved)?, project);

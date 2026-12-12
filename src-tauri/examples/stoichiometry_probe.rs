@@ -106,7 +106,7 @@ fn main() -> Result<(), String> {
     drop(store);
     let store = Catalog::open(&root)?;
     let exchange = store
-        .restore(&exchange_id)?
+        .restore_checked(&exchange_id)?
         .calculation
         .unwrap()
         .stoichiometry
@@ -115,7 +115,7 @@ fn main() -> Result<(), String> {
     check(exchange.molar_kj_mol.forward.unwrap(), 108.11);
     check(exchange.molar_kj_mol.reverse.unwrap(), 108.11);
     let association = store
-        .restore(&association_id)?
+        .restore_checked(&association_id)?
         .calculation
         .unwrap()
         .stoichiometry

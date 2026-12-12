@@ -269,6 +269,32 @@ def escalation_evidence(directory):
             "reason": reason, "values": values, "provenance": provenance}
 
 
+def force_rows(forces):
+    return [[f"{value:.6f}".replace("-0.000000", "0.000000") for value in vector] for vector in forces]
+
+
+def mace_evidence(directory):
+    from ase.data import covalent_radii
+
+    # Both probe geometries are O, H, H. Verify which O-H edge first joins
+    # a pair and which connects the third atom, independently of the report.
+    with h5py.File(directory / "result.h5") as h5:
+        positions = h5["coordinates"][:]
+        energy = float(h5["energy"][()])
+        small = h5["forces"][:]
+        gap = np.linalg.norm(small - h5["medium_forces"][:], axis=1)
+    oh = np.linalg.norm(positions[1:] - positions[0], axis=1) / (covalent_radii[1] + covalent_radii[8])
+    assert np.linalg.norm(positions[2] - positions[1]) / (2 * covalent_radii[1]) > oh.max()
+    close, bridge = np.argsort(oh)
+    warning = oh.min() < .80 or oh.max() > 1.20 or gap.max() > .50
+    labels = ["推論完了", f"{energy:.8f}", "外挿の疑い" if warning else "警告条件に該当なし",
+              "最短距離／共有結合半径の和", f"{oh[close]:.3f} ({close + 2}–1)",
+              "連結に必要な距離比", f"{oh[bridge]:.3f} ({bridge + 2}–1)",
+              "small／medium間の力の差",
+              f"{'⚠ ' if gap.max() > .5 else ''}max {gap.max():.3f} (#{gap.argmax() + 1}) · RMS {np.sqrt(np.mean(gap**2)):.3f} eV/Å"]
+    return {"labels": labels, "capture": "warning" if warning else "clear", "forces": force_rows(small)}
+
+
 def mace_reference_evidence(workspace, job, name, selection):
     from ase import units
 
@@ -294,7 +320,7 @@ def mace_reference_evidence(workspace, job, name, selection):
     return {
         "restore": f"検証して結果を復元: {name} · MACE参照計算 #{rank} · {job[:8]}",
         "labels": labels, "capture": f"budget-{budget}-rank-{rank}",
-        "forces": [[f"{value:.6f}".replace("-0.000000", "0.000000") for value in vector] for vector in forces],
+        "forces": force_rows(forces),
     }
 
 
@@ -393,6 +419,9 @@ def check_case(workspace, job_id, name, energy, outcome, ax):
             expected_labels = []
             if mode == "valid":
                 result = json.loads((workspace / "jobs" / job_id / "result.json").read_bytes())
+                if result.get("mace"):
+                    mode = "mace"
+                    expected_labels.append(json.dumps(mace_evidence(workspace / "jobs" / job_id)))
                 if result.get("neb"):
                     mode = "neb"
                     with h5py.File(workspace / "jobs" / job_id / "result.h5") as h5:
@@ -551,6 +580,7 @@ def configure(parser):
     filters.add_argument("--solution-only", dest="only_probe", action="store_const", const="solution_probe", help="Check the standalone PCM optimization fixtures")
     filters.add_argument("--solution-path-only", dest="only_probe", action="store_const", const="solution_path_probe", help="Generate and check the extended PCM path fixture")
     filters.add_argument("--neb-only", action="store_true", help="Generate and check the two core NEB fixtures")
+    filters.add_argument("--mace-diagnostics-only", action="store_true", help="Check official MACE forces and warning evidence")
     filters.add_argument("--mace-reference-only", action="store_true", help="Only run MACE DFT reference results")
     filters.add_argument("--escalation-only", action="store_true", help="Check correlated decisions from real MACE and DFT references")
     filters.add_argument("--reference-queue-only", action="store_true", help="Submit real MACE candidates from macOS history, resume and restore")
@@ -566,6 +596,8 @@ def main():
         raise SystemExit("The selected probe requires the extended suite")
     if args.neb_only and args.suite != "core":
         raise SystemExit("--neb-only requires the core suite")
+    if args.mace_diagnostics_only and args.suite != "mace":
+        raise SystemExit("--mace-diagnostics-only requires the mace suite")
     if args.mace_reference_only and args.suite != "mace":
         raise SystemExit("--mace-reference-only requires the mace suite")
     if args.escalation_only and args.suite != "mace":
@@ -573,6 +605,8 @@ def main():
     if args.reference_queue_only and args.suite != "mace":
         raise SystemExit("--reference-queue-only requires the mace suite")
     report_filter = "mace_reference" if args.mace_reference_only else "escalation" if args.escalation_only else None
+    if args.mace_diagnostics_only:
+        report_filter = "mace"
     build_probes(args.suite, args.only_probe)
     run("npm", "run", "tauri", "--", "build", "--debug", "--no-bundle")
     with tempfile.TemporaryDirectory(prefix="reactqm-history-ui-") as temporary:

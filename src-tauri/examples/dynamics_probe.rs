@@ -58,12 +58,12 @@ fn main() -> Result<(), String> {
         let store = Catalog::open(&root)?;
         if abort {
             assert_eq!(result.unwrap_err(), "cancelled");
-            assert!(store.restore(&job.job_id).is_err());
+            assert!(store.restore_checked(&job.job_id).is_err());
             println!("Cancelled real worker after frame 1");
         } else {
             let result = result?;
             assert_eq!(progress, (0..=12).collect::<Vec<_>>());
-            let restored = store.restore(&job.job_id)?;
+            let restored = store.restore_checked(&job.job_id)?;
             assert_eq!(restored.calculation.as_ref(), Some(&result));
             let report = result.dynamics.unwrap();
             let frames = report.read_frames(&directory, restored.document.as_ref().unwrap())?;
@@ -77,7 +77,10 @@ fn main() -> Result<(), String> {
             );
             std::fs::write(directory.join("trajectory.bin"), b"damaged")
                 .map_err(|e| e.to_string())?;
-            assert_eq!(store.restore(&job.job_id).unwrap_err(), "artifact_invalid");
+            assert_eq!(
+                store.restore_checked(&job.job_id).unwrap_err(),
+                "artifact_invalid"
+            );
         }
     }
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())
